@@ -18,7 +18,7 @@ authors = ["CuRust Contributors"]
 curust-core = { path = "crates/core" }
 curust-cpu-backend = { path = "crates/cpu-backend" }
 curust-cuda-backend = { path = "crates/cuda-backend" }
-criterion = "0.5"
+criterion = "0.8"
 
 [profile.release]
 opt-level = 3
