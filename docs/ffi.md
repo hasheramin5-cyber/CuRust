@@ -6,7 +6,7 @@ The FFI boundary between `curust-cuda-backend` (`crates/cuda-backend/src/ffi.rs`
 
 1. **Opaque Native Handles**: `CurustContext` and `CurustDeviceBuffer` are incomplete struct types in Rust. Only the C++ bridge allocates and frees them (`curust_context_create`/`curust_context_destroy`, `curust_buffer_alloc`/`curust_buffer_free`).
 2. **RAII in Rust**: `CudaContext` and `CudaDeviceBuffer` implement `Drop` to guarantee deterministic teardown even on early error returns.
-3. **No Arbitrary Heap Transfers**: Neither side transfers ownership of raw `malloc`/`Box`/`std::vector` pointers across the ABI. Host slices (`&[f32]`, `&mut [f32]`) remain owned by Rust and are only borrowed for synchronous or stream-ordered `cudaMemcpyAsync` calls.
+3. **No Arbitrary Heap Transfers**: Neither side transfers ownership of raw `malloc`/`Box`/`std::vector` pointers across the ABI. Host slices (`&[f32]`, `&mut [f32]`) remain owned by Rust and are only borrowed for `cudaMemcpyAsync` transfers (`curust_buffer_copy_from_host` submits asynchronously on the context stream; `curust_buffer_copy_to_host` copies and synchronizes the stream).
 4. **Thread Safety**: `CudaBackend` wraps `CudaContext` in a `std::sync::Mutex<CudaContext>`, serializing stream submissions and error-buffer reads safely across threads.
 
 ## Error & Exception Containment

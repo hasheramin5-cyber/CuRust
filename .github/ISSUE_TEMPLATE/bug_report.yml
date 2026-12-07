@@ -1,0 +1,55 @@
+name: Bug Report
+description: Report a build failure, FFI issue, or runtime bug in CuRust
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: input
+    id: os
+    attributes:
+      label: Operating System
+      placeholder: "e.g., Ubuntu 24.04, Windows 11"
+    validations:
+      required: true
+  - type: input
+    id: rust_version
+    attributes:
+      label: Rust Version
+      placeholder: "Output of `rustc --version`"
+    validations:
+      required: true
+  - type: input
+    id: cuda_version
+    attributes:
+      label: CUDA Toolkit Version (if applicable)
+      placeholder: "Output of `nvcc --version`, or N/A for CPU-only builds"
+    validations:
+      required: false
+  - type: input
+    id: build_config
+    attributes:
+      label: Build Configuration
+      placeholder: "e.g., CURUST_ENABLE_CUDA=OFF, or CURUST_REQUIRE_CUDA=1"
+    validations:
+      required: true
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Reproduction Steps
+      description: Commands or minimal code to reproduce the issue.
+    validations:
+      required: true
+  - type: textarea
+    id: behavior
+    attributes:
+      label: Actual and Expected Behavior
+      description: What happened vs. what you expected to happen.
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Relevant Logs
+      description: Paste compiler, CMake, or test output here.
+      render: text
+    validations:
+      required: false
