@@ -1,8 +1,9 @@
 pub mod ffi;
 
+#[cfg(curust_has_native_bridge)]
+use curust_core::{validate_axpy_slices, validate_launch_config, validate_vector_add_slices};
 use curust_core::{
-    validate_axpy_slices, validate_launch_config, validate_vector_add_slices, BackendCapabilities,
-    BackendKind, ComputeBackend, CuRustError, LaunchConfig, Result,
+    BackendCapabilities, BackendKind, ComputeBackend, CuRustError, LaunchConfig, Result,
 };
 
 #[cfg(curust_has_native_bridge)]
