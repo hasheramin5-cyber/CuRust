@@ -1,0 +1,31 @@
+[package]
+name = "curust-sdk"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "CuRust public SDK for hybrid Rust/CUDA high-performance execution."
+
+[dependencies]
+curust-core = { workspace = true }
+curust-cpu-backend = { workspace = true }
+curust-cuda-backend = { workspace = true }
+
+[dev-dependencies]
+criterion = { workspace = true }
+
+[[test]]
+name = "hybrid_execution"
+path = "../../tests/integration/hybrid_execution.rs"
+
+[[test]]
+name = "cpu_gpu_parity"
+path = "../../tests/correctness/cpu_gpu_parity.rs"
+
+[[bench]]
+name = "compute_bench"
+path = "../../benches/compute_bench.rs"
+harness = false
+
+[[example]]
+name = "hybrid_vector_ops"
+path = "../../examples/hybrid_vector_ops.rs"

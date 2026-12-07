@@ -1,0 +1,42 @@
+name: CuRust CI
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  rust-cpu:
+    name: Rust CPU Build & Tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+      - name: Run Clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: Run workspace tests (CPU-only mode)
+        env:
+          CURUST_ENABLE_CUDA: "OFF"
+        run: cargo test --workspace
+      - name: Build examples
+        env:
+          CURUST_ENABLE_CUDA: "OFF"
+        run: cargo build --examples --workspace
+
+  cmake-stub-check:
+    name: Native CMake CPU-Stub Build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure CMake (CUDA OFF)
+        run: cmake -S . -B build -DCURUST_ENABLE_CUDA=OFF
+      - name: Build CMake target
+        run: cmake --build build --parallel

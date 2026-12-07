@@ -1,0 +1,36 @@
+cmake_minimum_required(VERSION 3.20)
+project(CuRustNative LANGUAGES CXX)
+
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+set(CMAKE_POSITION_INDEPENDENT_CODE ON)
+
+option(CURUST_ENABLE_CUDA "Enable NVIDIA CUDA kernel compilation" ON)
+
+if(NOT DEFINED CMAKE_CUDA_ARCHITECTURES)
+    set(CMAKE_CUDA_ARCHITECTURES "75;80;86;89" CACHE STRING "Target CUDA SM architectures")
+endif()
+
+if(CURUST_ENABLE_CUDA)
+    include(CheckLanguage)
+    check_language(CUDA)
+    if(CMAKE_CUDA_COMPILER)
+        enable_language(CUDA)
+        find_package(CUDAToolkit REQUIRED)
+        set(CURUST_CUDA_AVAILABLE ON)
+        message(STATUS "CuRust: CUDA enabled (compiler: ${CMAKE_CUDA_COMPILER}, architectures: ${CMAKE_CUDA_ARCHITECTURES})")
+    else()
+        set(CURUST_CUDA_AVAILABLE OFF)
+        message(WARNING "CuRust: CUDA compiler (nvcc) not found; building native bridge with CUDA disabled.")
+    endif()
+else()
+    set(CURUST_CUDA_AVAILABLE OFF)
+    message(STATUS "CuRust: CUDA explicitly disabled via CURUST_ENABLE_CUDA=OFF")
+endif()
+
+if(CURUST_CUDA_AVAILABLE)
+    add_subdirectory(native/cuda)
+endif()
+
+add_subdirectory(native/bridge)

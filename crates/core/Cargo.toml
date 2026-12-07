@@ -1,0 +1,8 @@
+[package]
+name = "curust-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Core traits, ABI-aligned configuration, validation, and error types for CuRust."
+
+[dependencies]

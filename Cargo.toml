@@ -1,0 +1,32 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/core",
+    "crates/cpu-backend",
+    "crates/cuda-backend",
+    "crates/sdk",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+repository = "https://github.com/CuRust/CuRust"
+authors = ["CuRust Contributors"]
+description = "CuRust: Bridging Rust's Safety with CUDA's Parallel Computing Power."
+
+[workspace.dependencies]
+curust-core = { path = "crates/core" }
+curust-cpu-backend = { path = "crates/cpu-backend" }
+curust-cuda-backend = { path = "crates/cuda-backend" }
+curust-sdk = { path = "crates/sdk" }
+criterion = "0.5"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+
+[profile.bench]
+opt-level = 3
+debug = false
