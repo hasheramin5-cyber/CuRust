@@ -3,6 +3,8 @@ name = "curust-cuda-backend"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
+authors.workspace = true
 build = "build.rs"
 description = "Safe Rust wrapper and FFI bindings for the CuRust C++/CUDA bridge."
 

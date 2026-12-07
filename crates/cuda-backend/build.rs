@@ -118,7 +118,18 @@ fn main() {
     }
 
     let has_cmake = command_exists("cmake");
-    let has_nvcc = command_exists("nvcc") || env::var("CUDA_PATH").is_ok();
+    let has_nvcc_in_cuda_path = env::var("CUDA_PATH")
+        .or_else(|_| env::var("CUDAToolkit_ROOT"))
+        .map(|p| {
+            let bin = PathBuf::from(p).join("bin");
+            if cfg!(target_os = "windows") {
+                bin.join("nvcc.exe").exists()
+            } else {
+                bin.join("nvcc").exists()
+            }
+        })
+        .unwrap_or(false);
+    let has_nvcc = command_exists("nvcc") || has_nvcc_in_cuda_path;
 
     if !has_cmake || !has_nvcc {
         if require_cuda {

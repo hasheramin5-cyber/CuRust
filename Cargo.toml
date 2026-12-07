@@ -11,15 +11,13 @@ members = [
 version = "0.1.0"
 edition = "2021"
 license = "MIT"
-repository = "https://github.com/CuRust/CuRust"
+repository = "https://github.com/hasheramin5-cyber/CuRust"
 authors = ["CuRust Contributors"]
-description = "CuRust: Bridging Rust's Safety with CUDA's Parallel Computing Power."
 
 [workspace.dependencies]
 curust-core = { path = "crates/core" }
 curust-cpu-backend = { path = "crates/cpu-backend" }
 curust-cuda-backend = { path = "crates/cuda-backend" }
-curust-sdk = { path = "crates/sdk" }
 criterion = "0.5"
 
 [profile.release]
