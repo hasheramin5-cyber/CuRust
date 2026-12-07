@@ -14,7 +14,7 @@ jobs:
     name: Rust CPU Build & Tests
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
@@ -35,7 +35,7 @@ jobs:
     name: Native CMake CPU-Stub Build
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Configure CMake (CUDA OFF)
         run: cmake -S . -B build -DCURUST_ENABLE_CUDA=OFF
       - name: Build CMake target
