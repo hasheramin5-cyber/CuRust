@@ -1742,7 +1742,7 @@ mod native_impl {
             Ok(Self {
                 raw,
                 device_id,
-                timing_enabled,
+                timing_enabled: enable_timing,
             })
         }
 
@@ -3378,21 +3378,25 @@ mod tests {
         assert_eq!(*log2.lock().unwrap(), vec!["sync", "drop_host", "drop_dev"]);
 
         // Case 3: mem::forget only leaks; never frees buffers while in flight.
-        let log3 = Arc::new(Mutex::new(Vec::new()));
-        let p3 = LoggedPending {
-            host: Some(LoggedBuf {
-                name: "drop_host",
+        // Guarded out under Miri so global leak detection stays enabled for all other tests.
+        #[cfg(not(miri))]
+        {
+            let log3 = Arc::new(Mutex::new(Vec::new()));
+            let p3 = LoggedPending {
+                host: Some(LoggedBuf {
+                    name: "drop_host",
+                    log: Arc::clone(&log3),
+                }),
+                device: Some(LoggedBuf {
+                    name: "drop_dev",
+                    log: Arc::clone(&log3),
+                }),
+                synced: false,
                 log: Arc::clone(&log3),
-            }),
-            device: Some(LoggedBuf {
-                name: "drop_dev",
-                log: Arc::clone(&log3),
-            }),
-            synced: false,
-            log: Arc::clone(&log3),
-        };
-        std::mem::forget(p3);
-        assert!(log3.lock().unwrap().is_empty());
+            };
+            std::mem::forget(p3);
+            assert!(log3.lock().unwrap().is_empty());
+        }
     }
 
     #[test]
