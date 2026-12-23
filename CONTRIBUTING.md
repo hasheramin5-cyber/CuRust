@@ -54,15 +54,23 @@ GitHub Actions (`.github/workflows/ci.yml`) also runs:
 - `miri-check`: `cargo miri test -p curust-core -p curust-cpu-backend -p curust-cuda-backend --lib` (CPU-only mode).
 - `python-wheel-cpu`: builds `pip install .` from source in CPU-only mode, runs `pytest crates/python/tests -v`, and runs `examples/python_hybrid_ops.py`.
 - `cuda-compile-only`: native CUDA 12.4 compilation, `ctest`, `cargo clippy --workspace --all-targets -- -D warnings`, and `cargo test --workspace --no-run` (no GPU runtime).
+- `cargo-deny`: checks Rust dependencies for known advisories, allowed licenses, and approved sources (`deny.toml`).
+- `dependency-review` (`.github/workflows/dependency-review.yml`): scans pull requests for dependency vulnerabilities (`fail-on-severity: moderate`).
+
+## Code Review Policy (Advisory AI Review vs. CI Gate)
+
+- **Required CI checks are the merge gate.** AI review (CodeRabbit, configured in `.coderabbit.yaml`) is **advisory only** and never replaces required GitHub Actions checks or human judgment.
+- Automated dependency PRs are opened by Dependabot for `cargo`, `github-actions`, and `pip`. Auto-merge is disabled.
+- **Triggering CodeRabbit manually**: CodeRabbit is free for public open-source repositories, though small repositories (for example, fewer than 10 stars) may not receive automatic reviews on every PR. Comment `@coderabbitai review` on a PR to trigger an incremental review, or `@coderabbitai full review` to force a complete review (including on Dependabot PRs).
 
 ## Native CUDA Change Requirements
 
-Changes touching `native/bridge/`, `native/cuda/`, or `crates/cuda-backend/` must:
+GitHub Actions CI has **no NVIDIA GPU runtime**. Changes touching `native/`, `crates/cuda-backend/`, or Python pinned/stream code (`crates/python/src/pinned.rs`, `crates/python/src/buffer.rs`, or pinned/stream tests) must:
 
 1. Preserve C++ exception containment across all `extern "C"` entry points.
 2. Keep `native/bridge/include/curust_ffi.h` and `crates/cuda-backend/src/ffi.rs` strictly aligned.
 3. Preserve CPU-only stub compilation (`CURUST_ENABLE_CUDA=OFF`).
-4. Report in the pull request whether native CUDA compilation and GPU parity tests (`tests/correctness/cpu_gpu_parity.rs`) were run on local hardware.
+4. Run `scripts/verify_gpu.sh` on an NVIDIA GPU host (for example, a Colab T4) and paste its PASS/FAIL summary (including commit, GPU, CUDA version, and `compute-sanitizer memcheck` status) in the pull request before merging.
 
 ## Pull Request Expectations
 
