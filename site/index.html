@@ -1,0 +1,261 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>CuRust — Hybrid Rust and CUDA Compute Library</title>
+  <style>
+    :root {
+      color-scheme: light dark;
+      --bg: #ffffff;
+      --fg: #1b1f24;
+      --muted: #57606a;
+      --border: #d0d7de;
+      --card: #f6f8fa;
+      --accent: #0969da;
+      --warn-bg: #fff8c5;
+      --warn-border: #d4a72c;
+      --ok-bg: #dafbe1;
+      --ok-border: #2da44e;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: #0d1117;
+        --fg: #e6edf3;
+        --muted: #8b949e;
+        --border: #30363d;
+        --card: #161b22;
+        --accent: #58a6ff;
+        --warn-bg: #2a2410;
+        --warn-border: #9e6a03;
+        --ok-bg: #102a18;
+        --ok-border: #238636;
+      }
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: system-ui, -apple-system, Segoe UI, Roboto, Helvetica, Arial, sans-serif;
+      background: var(--bg);
+      color: var(--fg);
+      line-height: 1.6;
+    }
+    main {
+      max-width: 860px;
+      margin: 0 auto;
+      padding: 2rem 1.25rem 3.5rem;
+    }
+    header {
+      border-bottom: 1px solid var(--border);
+      padding-bottom: 1.25rem;
+      margin-bottom: 1.5rem;
+    }
+    h1 {
+      margin: 0 0 0.4rem;
+      font-size: 2rem;
+      letter-spacing: -0.02em;
+    }
+    h2 {
+      margin-top: 2rem;
+      font-size: 1.35rem;
+      border-bottom: 1px solid var(--border);
+      padding-bottom: 0.3rem;
+    }
+    p, li { margin: 0.5rem 0; }
+    .subtitle { color: var(--muted); margin: 0 0 1rem; font-size: 1.05rem; }
+    .links {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.6rem;
+    }
+    .links a {
+      display: inline-block;
+      padding: 0.4rem 0.8rem;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      color: var(--accent);
+      text-decoration: none;
+      background: var(--card);
+      font-size: 0.92rem;
+      font-weight: 500;
+    }
+    .links a:hover { border-color: var(--accent); }
+    .notice {
+      background: var(--warn-bg);
+      border: 1px solid var(--warn-border);
+      border-radius: 6px;
+      padding: 0.75rem 1rem;
+      margin: 1rem 0 1.5rem;
+      font-size: 0.95rem;
+    }
+    .status-ok {
+      background: var(--ok-bg);
+      border: 1px solid var(--ok-border);
+      border-radius: 6px;
+      padding: 0.75rem 1rem;
+      margin: 1rem 0;
+      font-size: 0.95rem;
+    }
+    pre {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 0.9rem 1rem;
+      overflow-x: auto;
+      font-size: 0.88rem;
+      line-height: 1.45;
+    }
+    code {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      font-size: 0.9em;
+    }
+    .table-wrap { overflow-x: auto; }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      margin: 0.75rem 0;
+      font-size: 0.92rem;
+    }
+    th, td {
+      border: 1px solid var(--border);
+      padding: 0.5rem 0.7rem;
+      text-align: left;
+      vertical-align: top;
+    }
+    th { background: var(--card); }
+    footer {
+      margin-top: 2.5rem;
+      padding-top: 1rem;
+      border-top: 1px solid var(--border);
+      color: var(--muted);
+      font-size: 0.88rem;
+    }
+    a { color: var(--accent); }
+  </style>
+</head>
+<body>
+  <main>
+    <header>
+      <h1>CuRust</h1>
+      <p class="subtitle">Hybrid Rust and NVIDIA CUDA compute library with a safe C ABI v2 bridge, pure-Rust CPU fallback, and PyO3 Python bindings.</p>
+      <div class="links">
+        <a href="https://github.com/hasheramin5-cyber/CuRust">GitHub Repository</a>
+        <a href="https://github.com/hasheramin5-cyber/CuRust/releases">Releases</a>
+        <a href="https://github.com/hasheramin5-cyber/CuRust/blob/main/docs/architecture.md">Architecture</a>
+        <a href="https://github.com/hasheramin5-cyber/CuRust/blob/main/docs/ffi.md">FFI Contract</a>
+        <a href="https://github.com/hasheramin5-cyber/CuRust/blob/main/LICENSE">MIT License</a>
+      </div>
+    </header>
+
+    <div class="notice">
+      <strong>Static page notice:</strong> This page is static documentation hosted on GitHub Pages. It does <strong>not</strong> execute GPU or CUDA code in your browser.
+    </div>
+
+    <section>
+      <h2>What CuRust Is</h2>
+      <p>CuRust separates public Rust APIs, backend-independent contracts, CPU fallback execution, FFI bindings, C++ resource management, and CUDA kernels into distinct layers:</p>
+      <ul>
+        <li><code>curust-core</code>: <code>ComputeBackend</code>, <code>DType</code>, sealed <code>NumericElement</code> (<code>f32</code>, <code>f64</code>, <code>i32</code>, <code>i64</code>), <code>DeviceCopy</code> (<code>bytemuck::Pod + Zeroable</code>), <code>TypeLayout</code>, and N-D <code>TensorLayout</code>/<code>TensorView</code> types (up to rank 8).</li>
+        <li><code>curust-cpu-backend</code>: zero-dependency pure-Rust CPU implementation for builds without a GPU or CUDA toolkit.</li>
+        <li><code>curust-cuda-backend</code>: safe RAII handles, lock-free <code>StreamPool</code>, bucketed <code>DeviceBufferPool</code>, and ownership-transfer <code>PendingTransfer&lt;T&gt;</code> for async pinned H2D/D2H copies.</li>
+        <li><code>native/bridge</code> &amp; <code>native/cuda</code>: ABI v2 C interface, exception-contained C++17 bridge, checked size/bounds validation, and templated contiguous/strided CUDA kernels (<code>fma</code>/<code>fmaf</code>, unsigned wrapping integer math).</li>
+        <li><code>curust-sdk</code> &amp; <code>curust-python</code>: unified <code>Executor</code> API in Rust and PyO3 <code>0.29</code> + <code>maturin</code> Python bindings with PEP 3118 zero-copy views and GIL release.</li>
+      </ul>
+      <p>CuRust is installed from source and is not published to PyPI or crates.io.</p>
+    </section>
+
+    <section>
+      <h2>Install from Source</h2>
+      <p>Clone the repository first (on Windows, use a Developer PowerShell or run <code>vcvars64.bat</code>):</p>
+      <pre><code>git clone https://github.com/hasheramin5-cyber/CuRust.git
+cd CuRust</code></pre>
+
+      <p><strong>Rust workspace</strong> (CPU-only or CUDA-enabled):</p>
+      <pre><code># CPU-only build (no CUDA toolkit required)
+CURUST_ENABLE_CUDA=OFF cargo build --workspace
+
+# CUDA-enabled build (requires CMake &gt;= 3.20, CUDA Toolkit, C++17 compiler)
+CURUST_REQUIRE_CUDA=1 CURUST_CUDA_ARCHITECTURES="75;80;86;89" cargo build --workspace</code></pre>
+
+      <p><strong>Python package</strong> (CPython &gt;= 3.9):</p>
+      <pre><code># CPU-only build
+CURUST_ENABLE_CUDA=OFF pip install .
+
+# Opt-in CUDA build
+CURUST_ENABLE_CUDA=ON CURUST_REQUIRE_CUDA=1 CURUST_CUDA_ARCHITECTURES="75;80;86;89" pip install .</code></pre>
+    </section>
+
+    <section>
+      <h2>Examples</h2>
+      <p><strong>Rust</strong> (<code>cargo run -p curust-sdk --example hybrid_vector_ops</code>):</p>
+      <pre><code>use curust_sdk::{BackendPreference, Executor};
+
+fn main() -&gt; curust_sdk::Result&lt;()&gt; {
+    let executor = Executor::new(BackendPreference::Auto)?;
+    let x = vec![1.0_f32, 2.0, 3.0, 4.0];
+    let mut y = vec![10.0_f32, 20.0, 30.0, 40.0];
+
+    executor.axpy(2.0, &amp;x, &amp;mut y)?;
+    println!("Active backend: {:?}, y = {y:?}", executor.active_backend());
+    Ok(())
+}</code></pre>
+
+      <p><strong>Python</strong> (<code>python examples/python_hybrid_ops.py</code>):</p>
+      <pre><code>import numpy as np
+import curust
+
+exec_obj = curust.Executor("auto")  # falls back to CPU; "cuda" raises if unavailable
+x = np.array([1.0, 2.0, 3.0, 4.0], dtype=np.float32)
+y = np.array([10.0, 20.0, 30.0, 40.0], dtype=np.float32)
+exec_obj.axpy(2.0, x, y)
+
+out = exec_obj.vector_add(x, y)       # new contiguous curust.Tensor
+view = np.asarray(out)                # zero-copy mutable NumPy view</code></pre>
+    </section>
+
+    <section>
+      <h2>GPU Verification Status</h2>
+      <div class="status-ok">
+        <strong>Last verified run:</strong> <code>PASS (exit=0)</code> via
+        <a href="https://github.com/hasheramin5-cyber/CuRust/blob/main/scripts/verify_gpu.sh"><code>scripts/verify_gpu.sh</code></a>
+        at commit <code>e297692</code> on <code>2026-12-23T19:56:11Z</code>.
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Item</th>
+              <th>Value</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr><td>GPU / Driver</td><td>NVIDIA Tesla T4 (15360 MiB, SM 75, driver 580.82.07)</td></tr>
+            <tr><td>CUDA / Toolchains</td><td>CUDA 13.0, <code>rustc 1.100.1</code>, <code>Python 3.13.18</code></td></tr>
+            <tr><td>Rust workspace tests</td><td><code>CURUST_REQUIRE_CUDA=1 cargo test --workspace</code> passed (1 multi-GPU test skipped on single-GPU host; 9 <code>compile_fail</code> doctests passed)</td></tr>
+            <tr><td>Rust examples</td><td><code>hybrid_vector_ops</code> and <code>typed_strided_tensors</code> ran on <code>Cuda (Tesla T4)</code></td></tr>
+            <tr><td>Python CUDA wheel</td><td>Built and installed; <code>pytest crates/python/tests -v</code> (37 passed) and <code>examples/python_hybrid_ops.py</code> ran on <code>cuda (Tesla T4)</code></td></tr>
+            <tr><td><code>compute-sanitizer memcheck</code></td><td><code>--leak-check full --report-api-errors no</code>: 0 errors, 0 leaks on <code>curust_cuda_backend</code>, <code>curust_sdk</code>, <code>cpu_gpu_parity</code>, and <code>hybrid_execution</code></td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p><strong>Still unverified:</strong> <code>compute-sanitizer</code> <code>racecheck</code>, <code>initcheck</code>, and <code>synccheck</code>; GPU Criterion benchmarks; multi-GPU tests (&gt;= 2 GPUs); multi-stream hardware overlap profiling (<code>nsys</code>); macOS CPU-only builds; CUDA Toolkit &lt; 12.4.</p>
+    </section>
+
+    <section>
+      <h2>Links</h2>
+      <ul>
+        <li><a href="https://github.com/hasheramin5-cyber/CuRust">Source Repository</a></li>
+        <li><a href="https://github.com/hasheramin5-cyber/CuRust/releases">Releases &amp; Changelogs</a></li>
+        <li><a href="https://github.com/hasheramin5-cyber/CuRust/blob/main/docs/memory-model.md">Memory Model</a></li>
+        <li><a href="https://github.com/hasheramin5-cyber/CuRust/blob/main/docs/performance.md">Performance &amp; Benchmarks</a></li>
+        <li><a href="https://github.com/hasheramin5-cyber/CuRust/blob/main/CONTRIBUTING.md">Contributing Guide</a></li>
+      </ul>
+    </section>
+
+    <footer>
+      CuRust is licensed under the <a href="https://github.com/hasheramin5-cyber/CuRust/blob/main/LICENSE">MIT License</a>.
+      This static page does not run GPU code.
+    </footer>
+  </main>
+</body>
+</html>
