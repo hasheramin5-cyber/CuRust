@@ -40,6 +40,8 @@ struct CurustPinnedBuffer {
 
 struct CurustStream {
     int32_t device_id = 0;
+    int32_t max_threads_per_block = 1024;
+    int32_t max_grid_dim_x = 2147483647;
 #if CURUST_HAS_CUDA
     cudaStream_t stream = nullptr;
 #endif

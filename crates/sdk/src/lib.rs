@@ -7,9 +7,10 @@ pub use curust_core::{
 };
 pub use curust_cpu_backend::CpuBackend;
 pub use curust_cuda_backend::{
-    device_count, device_info, is_cuda_available, validate_type_layout_ffi, CudaBackend,
-    CudaContext, CudaDeviceBuffer, CudaEvent, CudaStream, DeviceBuffer, PendingTransfer,
-    PinnedBuffer, TransferDirection, TransferError,
+    device_count, device_info, is_cuda_available, validate_type_layout_ffi, BufferPoolStats,
+    CudaBackend, CudaContext, CudaDeviceBuffer, CudaEvent, CudaStream, DeviceBuffer,
+    DeviceBufferPool, EventGuardedBuffer, PendingTransfer, PinnedBuffer, PooledDeviceBuffer,
+    StreamLease, StreamPool, StreamPoolConfig, StreamPoolStats, TransferDirection, TransferError,
 };
 
 /// Configuration for initializing a CuRust hybrid [`Executor`].

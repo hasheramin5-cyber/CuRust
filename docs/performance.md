@@ -28,3 +28,9 @@ Run benchmarks with:
 ```bash
 cargo bench -p curust-sdk
 ```
+
+## Multi-Stream Concurrency vs. Hardware Overlap
+
+Multiple non-blocking CUDA streams enable concurrent submission and remove host-side serialization, and the reusable `DeviceBufferPool` avoids `cudaFree` implicit synchronization. **However, multiple streams do not guarantee hardware kernel overlap** — actual overlap depends on GPU SM/copy-engine utilization, pinned host memory, kernel duration, and driver scheduling.
+
+Do not claim GPU overlap without measuring it on target hardware using a profiler (for example NVIDIA Nsight Systems, `nsys profile --stats=true ...`) or comparing single-stream vs. multi-stream total elapsed wall time including synchronization. As of `v0.5.0`, GPU runtime overlap has **not** been measured locally or in CI.

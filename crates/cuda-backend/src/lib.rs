@@ -1,10 +1,12 @@
 pub mod ffi;
+pub mod pool;
+
+pub use pool::{BufferPoolStats, StreamPoolConfig, StreamPoolStats};
 
 #[cfg(curust_has_native_bridge)]
 use curust_core::{
-    checked_byte_size, dtype_of, validate_axpy_slices, validate_device_match,
-    validate_launch_config, validate_launch_config_for_device, validate_vector_add_slices,
-    DeviceLaunchLimits, MAX_GRID_SIZE_X,
+    checked_byte_size, dtype_of, validate_device_match, validate_launch_config,
+    validate_launch_config_for_device, DeviceLaunchLimits, MAX_GRID_SIZE_X,
 };
 use curust_core::{
     validate_type_layout, BackendCapabilities, BackendKind, ComputeBackend, CuRustError, DType,
@@ -148,19 +150,23 @@ mod native_impl {
         curust_buffer_copy_to_host, curust_buffer_copy_to_host_bytes, curust_buffer_free,
         curust_buffer_len, curust_context_copy_d2h_async, curust_context_copy_h2d_async,
         curust_context_create, curust_context_destroy, curust_context_last_error,
-        curust_context_synchronize, curust_event_create, curust_event_destroy,
-        curust_event_elapsed_ms, curust_event_query, curust_event_record, curust_event_synchronize,
-        curust_get_device_count, curust_get_device_info, curust_launch_axpy,
-        curust_launch_axpy_typed, curust_launch_tensor_add, curust_launch_tensor_axpy,
-        curust_launch_vector_add, curust_launch_vector_add_typed, curust_pinned_alloc,
-        curust_pinned_data, curust_pinned_data_const, curust_pinned_free,
-        curust_stream_copy_d2h_async, curust_stream_copy_h2d_async, curust_stream_create,
-        curust_stream_destroy, curust_stream_last_error, curust_stream_query,
-        curust_stream_synchronize, curust_stream_wait_event, map_raw_status, CurustContext,
-        CurustDeviceBuffer, CurustDeviceInfo, CurustEvent, CurustLaunchConfig, CurustPinnedBuffer,
-        CurustRawStatus, CurustScalar, CurustStatus, CurustStream, CurustStridedTensorDesc,
-        CurustTypeLayout, CURUST_ABI_VERSION, CURUST_MAX_TENSOR_RANK,
+        curust_context_synchronize, curust_device_buffer_alloc, curust_event_create,
+        curust_event_destroy, curust_event_elapsed_ms, curust_event_query, curust_event_record,
+        curust_event_synchronize, curust_get_device_count, curust_get_device_info,
+        curust_launch_axpy, curust_launch_axpy_typed, curust_launch_tensor_add,
+        curust_launch_tensor_axpy, curust_launch_vector_add, curust_launch_vector_add_typed,
+        curust_pinned_alloc, curust_pinned_data, curust_pinned_data_const, curust_pinned_free,
+        curust_stream_clear_error, curust_stream_copy_d2h_async,
+        curust_stream_copy_from_host_bytes, curust_stream_copy_h2d_async,
+        curust_stream_copy_to_host_bytes, curust_stream_create, curust_stream_destroy,
+        curust_stream_last_error, curust_stream_launch_axpy_typed, curust_stream_launch_tensor_add,
+        curust_stream_launch_tensor_axpy, curust_stream_launch_vector_add_typed,
+        curust_stream_query, curust_stream_synchronize, curust_stream_wait_event, map_raw_status,
+        CurustContext, CurustDeviceBuffer, CurustDeviceInfo, CurustEvent, CurustLaunchConfig,
+        CurustPinnedBuffer, CurustRawStatus, CurustScalar, CurustStatus, CurustStream,
+        CurustStridedTensorDesc, CurustTypeLayout, CURUST_ABI_VERSION, CURUST_MAX_TENSOR_RANK,
     };
+    use pool::{BucketedBufferPool, BufferBucketKey, PoolLease, ResourcePool};
     use std::ffi::{c_void, CStr};
     use std::marker::PhantomData;
     use std::mem::{align_of, size_of};
@@ -973,6 +979,41 @@ mod native_impl {
     unsafe impl<T: DeviceCopy> Send for DeviceBuffer<T> {}
 
     impl<T: DeviceCopy> DeviceBuffer<T> {
+        /// Allocates a typed device buffer directly on `device_id` without a shared `CudaContext`.
+        pub fn new_on_device(device_id: i32, len: usize) -> Result<Self> {
+            let layout = TypeLayout::for_type::<T>();
+            Self::new_on_device_with_layout(device_id, len, &layout)
+        }
+
+        /// Allocates a typed device buffer on `device_id` after verifying `layout` matches `T`.
+        pub fn new_on_device_with_layout(
+            device_id: i32,
+            len: usize,
+            layout: &TypeLayout,
+        ) -> Result<Self> {
+            verify_layout_matches_type::<T>(layout)?;
+            let _ = checked_byte_size::<T>(len)?;
+            let ffi_layout = to_ffi_layout(layout)?;
+            let mut raw_buf: *mut CurustDeviceBuffer = ptr::null_mut();
+            // SAFETY: `ffi_layout` and `raw_buf` are valid for the synchronous FFI call.
+            let status =
+                unsafe { curust_device_buffer_alloc(device_id, len, &ffi_layout, &mut raw_buf) };
+            check_status(ptr::null_mut(), status)?;
+            if raw_buf.is_null() {
+                return Err(CuRustError::FfiError {
+                    code: -1,
+                    message: "curust_device_buffer_alloc returned null buffer".to_owned(),
+                });
+            }
+            Ok(Self {
+                raw: raw_buf,
+                len,
+                device_id,
+                dtype: layout.dtype,
+                _marker: PhantomData,
+            })
+        }
+
         /// Returns the number of elements in the buffer.
         pub fn len(&self) -> usize {
             self.len
@@ -1225,6 +1266,203 @@ mod native_impl {
             validate_device_match(self.device_id, event.device_id(), "event")?;
             // SAFETY: `self.raw` and `event.raw` are live handles on the same device.
             let status = unsafe { curust_stream_wait_event(self.raw, event.raw) };
+            check_stream_status(self.raw, status)
+        }
+
+        /// Clears the per-stream error string.
+        pub fn clear_error(&mut self) {
+            // SAFETY: `self.raw` is a live `CurustStream`.
+            unsafe { curust_stream_clear_error(self.raw) };
+        }
+
+        /// Copies a typed host slice into `dst` on this stream, synchronizing only this stream.
+        pub fn copy_from_host_typed<T: DeviceCopy>(
+            &mut self,
+            dst: &mut DeviceBuffer<T>,
+            src: &[T],
+        ) -> Result<()> {
+            validate_device_match(self.device_id, dst.device_id(), "dst")?;
+            let _ = checked_byte_size::<T>(src.len())?;
+            if src.len() > dst.len() {
+                return Err(CuRustError::LengthMismatch {
+                    expected: dst.len(),
+                    actual: src.len(),
+                });
+            }
+            let layout = TypeLayout::for_type::<T>();
+            let ffi_layout = to_ffi_layout(&layout)?;
+            let src_ptr = src.as_ptr().cast::<c_void>();
+            // SAFETY: `self.raw`, `dst.raw`, `src_ptr`, and `ffi_layout` are valid; the bridge
+            // synchronizes only this stream before returning.
+            let status = unsafe {
+                curust_stream_copy_from_host_bytes(
+                    self.raw,
+                    dst.raw,
+                    src_ptr,
+                    src.len(),
+                    &ffi_layout,
+                )
+            };
+            check_stream_status(self.raw, status)
+        }
+
+        /// Copies `src` into a typed host slice on this stream, synchronizing only this stream.
+        pub fn copy_to_host_typed<T: DeviceCopy>(
+            &mut self,
+            src: &DeviceBuffer<T>,
+            dst: &mut [T],
+        ) -> Result<()> {
+            validate_device_match(self.device_id, src.device_id(), "src")?;
+            let _ = checked_byte_size::<T>(dst.len())?;
+            if dst.len() > src.len() {
+                return Err(CuRustError::LengthMismatch {
+                    expected: src.len(),
+                    actual: dst.len(),
+                });
+            }
+            let layout = TypeLayout::for_type::<T>();
+            let ffi_layout = to_ffi_layout(&layout)?;
+            let dst_ptr = dst.as_mut_ptr().cast::<c_void>();
+            // SAFETY: `self.raw`, `src.raw`, `dst_ptr`, and `ffi_layout` are valid; the bridge
+            // synchronizes only this stream before returning.
+            let status = unsafe {
+                curust_stream_copy_to_host_bytes(self.raw, src.raw, dst_ptr, dst.len(), &ffi_layout)
+            };
+            check_stream_status(self.raw, status)
+        }
+
+        /// Launches typed AXPY on this stream for `len` elements (allowing oversized pooled buffers).
+        pub fn launch_axpy_typed<T: NumericElement>(
+            &mut self,
+            alpha: T,
+            x: &DeviceBuffer<T>,
+            y: &mut DeviceBuffer<T>,
+            len: usize,
+            config: LaunchConfig,
+        ) -> Result<()> {
+            validate_launch_config(config)?;
+            validate_device_match(self.device_id, x.device_id(), "x")?;
+            validate_device_match(self.device_id, y.device_id(), "y")?;
+            if len > x.len() || len > y.len() {
+                return Err(CuRustError::LengthMismatch {
+                    expected: x.len().min(y.len()),
+                    actual: len,
+                });
+            }
+            let ffi_cfg = CurustLaunchConfig {
+                block_size: config.block_size,
+                grid_size: config.grid_size,
+            };
+            // SAFETY: handles are valid on `self.device_id` with matching dtype `T`.
+            let status = unsafe {
+                curust_stream_launch_axpy_typed(
+                    self.raw,
+                    to_ffi_scalar(alpha),
+                    x.raw,
+                    y.raw,
+                    len,
+                    ffi_cfg,
+                )
+            };
+            check_stream_status(self.raw, status)
+        }
+
+        /// Launches typed vector add on this stream for `len` elements (allowing pooled buffers).
+        pub fn launch_vector_add_typed<T: NumericElement>(
+            &mut self,
+            a: &DeviceBuffer<T>,
+            b: &DeviceBuffer<T>,
+            out: &mut DeviceBuffer<T>,
+            len: usize,
+            config: LaunchConfig,
+        ) -> Result<()> {
+            validate_launch_config(config)?;
+            validate_device_match(self.device_id, a.device_id(), "a")?;
+            validate_device_match(self.device_id, b.device_id(), "b")?;
+            validate_device_match(self.device_id, out.device_id(), "out")?;
+            if len > a.len() || len > b.len() || len > out.len() {
+                return Err(CuRustError::LengthMismatch {
+                    expected: a.len().min(b.len()).min(out.len()),
+                    actual: len,
+                });
+            }
+            let ffi_cfg = CurustLaunchConfig {
+                block_size: config.block_size,
+                grid_size: config.grid_size,
+            };
+            // SAFETY: handles are valid on `self.device_id` with matching dtype `T`.
+            let status = unsafe {
+                curust_stream_launch_vector_add_typed(self.raw, a.raw, b.raw, out.raw, len, ffi_cfg)
+            };
+            check_stream_status(self.raw, status)
+        }
+
+        /// Launches strided tensor AXPY on this stream.
+        pub fn launch_tensor_axpy<T: NumericElement>(
+            &mut self,
+            alpha: T,
+            x: &DeviceBuffer<T>,
+            x_layout: &TensorLayout,
+            y: &mut DeviceBuffer<T>,
+            y_layout: &TensorLayout,
+            config: LaunchConfig,
+        ) -> Result<()> {
+            validate_launch_config(config)?;
+            validate_device_match(self.device_id, x.device_id(), "x")?;
+            validate_device_match(self.device_id, y.device_id(), "y")?;
+            x_layout.validate_same_shape(y_layout)?;
+            let x_desc = to_ffi_strided_desc::<T>(x_layout)?;
+            let y_desc = to_ffi_strided_desc::<T>(y_layout)?;
+            let ffi_cfg = CurustLaunchConfig {
+                block_size: config.block_size,
+                grid_size: config.grid_size,
+            };
+            // SAFETY: handles and stack-allocated descriptors remain valid for the call.
+            let status = unsafe {
+                curust_stream_launch_tensor_axpy(
+                    self.raw,
+                    to_ffi_scalar(alpha),
+                    x.raw,
+                    &x_desc,
+                    y.raw,
+                    &y_desc,
+                    ffi_cfg,
+                )
+            };
+            check_stream_status(self.raw, status)
+        }
+
+        /// Launches strided tensor addition on this stream.
+        #[allow(clippy::too_many_arguments)]
+        pub fn launch_tensor_add<T: NumericElement>(
+            &mut self,
+            a: &DeviceBuffer<T>,
+            a_layout: &TensorLayout,
+            b: &DeviceBuffer<T>,
+            b_layout: &TensorLayout,
+            out: &mut DeviceBuffer<T>,
+            out_layout: &TensorLayout,
+            config: LaunchConfig,
+        ) -> Result<()> {
+            validate_launch_config(config)?;
+            validate_device_match(self.device_id, a.device_id(), "a")?;
+            validate_device_match(self.device_id, b.device_id(), "b")?;
+            validate_device_match(self.device_id, out.device_id(), "out")?;
+            a_layout.validate_same_shape(b_layout)?;
+            a_layout.validate_same_shape(out_layout)?;
+            let a_desc = to_ffi_strided_desc::<T>(a_layout)?;
+            let b_desc = to_ffi_strided_desc::<T>(b_layout)?;
+            let out_desc = to_ffi_strided_desc::<T>(out_layout)?;
+            let ffi_cfg = CurustLaunchConfig {
+                block_size: config.block_size,
+                grid_size: config.grid_size,
+            };
+            // SAFETY: handles and stack-allocated descriptors remain valid for the call.
+            let status = unsafe {
+                curust_stream_launch_tensor_add(
+                    self.raw, a.raw, &a_desc, b.raw, &b_desc, out.raw, &out_desc, ffi_cfg,
+                )
+            };
             check_stream_status(self.raw, status)
         }
 
@@ -1568,22 +1806,385 @@ mod native_impl {
         }
     }
 
-    /// High-level CUDA backend implementing `ComputeBackend`.
+    /// Pairs a [`DeviceBuffer<T>`] with a completion [`CudaEvent`] recorded on a producer stream
+    /// so another stream can safely wait on the event before reading or mutating the buffer.
+    pub struct EventGuardedBuffer<T: DeviceCopy> {
+        buffer: DeviceBuffer<T>,
+        ready_event: CudaEvent,
+    }
+
+    impl<T: DeviceCopy> EventGuardedBuffer<T> {
+        /// Records `ready_event` on `producer` and wraps `buffer` for cross-stream handoff.
+        pub fn from_stream(producer: &mut CudaStream, buffer: DeviceBuffer<T>) -> Result<Self> {
+            validate_device_match(producer.device_id(), buffer.device_id(), "buffer")?;
+            let mut ready_event = CudaEvent::new(producer.device_id(), false)?;
+            ready_event.record(producer)?;
+            Ok(Self {
+                buffer,
+                ready_event,
+            })
+        }
+
+        /// Orders `consumer` after the producer's event and returns ownership of the buffer.
+        pub fn into_buffer_on(self, consumer: &mut CudaStream) -> Result<DeviceBuffer<T>> {
+            consumer.wait_event(&self.ready_event)?;
+            Ok(self.buffer)
+        }
+
+        /// Synchronizes the host on the producer event and returns ownership of the buffer.
+        pub fn wait(mut self) -> Result<DeviceBuffer<T>> {
+            self.ready_event.synchronize()?;
+            Ok(self.buffer)
+        }
+    }
+
+    /// Fixed-size pool of non-blocking CUDA streams with lease/return lifecycle.
+    pub struct StreamPool {
+        device_id: i32,
+        inner: ResourcePool<CudaStream>,
+    }
+
+    impl StreamPool {
+        /// Creates a new stream pool on `device_id`.
+        pub fn new(device_id: i32, config: StreamPoolConfig) -> Result<Self> {
+            config.validate()?;
+            let inner = ResourcePool::new(
+                config.pool_size,
+                Box::new(move || CudaStream::new(device_id)),
+            )?;
+            Ok(Self { device_id, inner })
+        }
+
+        pub fn device_id(&self) -> i32 {
+            self.device_id
+        }
+
+        pub fn stats(&self) -> StreamPoolStats {
+            self.inner.stats()
+        }
+
+        /// Acquires an exclusive stream lease, blocking only on pool bookkeeping when busy.
+        pub fn acquire(&self) -> Result<StreamLease<'_>> {
+            Ok(StreamLease {
+                lease: self.inner.acquire()?,
+            })
+        }
+
+        /// Attempts to acquire a stream lease without blocking.
+        pub fn try_acquire(&self) -> Result<Option<StreamLease<'_>>> {
+            Ok(self.inner.try_acquire()?.map(|lease| StreamLease { lease }))
+        }
+    }
+
+    /// Exclusive RAII lease for a pooled [`CudaStream`].
+    ///
+    /// Automatically marks itself poisoned if a CUDA runtime error occurs; on drop,
+    /// poisoned streams are destroyed and replaced outside the pool mutex.
+    pub struct StreamLease<'a> {
+        lease: PoolLease<'a, CudaStream>,
+    }
+
+    impl StreamLease<'_> {
+        pub fn is_poisoned(&self) -> bool {
+            self.lease.is_poisoned()
+        }
+
+        pub fn mark_poisoned(&mut self) {
+            self.lease.mark_poisoned();
+        }
+
+        pub fn device_id(&self) -> i32 {
+            self.lease.device_id()
+        }
+
+        fn ensure_healthy(&self) -> Result<()> {
+            if self.lease.is_poisoned() {
+                return Err(CuRustError::CudaRuntime(
+                    "stream lease is poisoned after a prior CUDA error".to_owned(),
+                ));
+            }
+            Ok(())
+        }
+
+        fn track<R>(&mut self, res: Result<R>) -> Result<R> {
+            if matches!(res, Err(CuRustError::CudaRuntime(_))) {
+                self.lease.mark_poisoned();
+            }
+            res
+        }
+
+        pub fn synchronize(&mut self) -> Result<()> {
+            self.ensure_healthy()?;
+            let r = self.lease.synchronize();
+            self.track(r)
+        }
+
+        pub fn wait_event(&mut self, event: &CudaEvent) -> Result<()> {
+            self.ensure_healthy()?;
+            let r = self.lease.wait_event(event);
+            self.track(r)
+        }
+
+        pub fn record_event(&mut self, enable_timing: bool) -> Result<CudaEvent> {
+            self.ensure_healthy()?;
+            let mut ev = CudaEvent::new(self.device_id(), enable_timing)?;
+            let r = ev.record(&mut self.lease);
+            self.track(r)?;
+            Ok(ev)
+        }
+
+        /// Records an event on this stream guarding `buffer` for safe cross-stream handoff.
+        pub fn handoff<T: DeviceCopy>(
+            &mut self,
+            buffer: DeviceBuffer<T>,
+        ) -> Result<EventGuardedBuffer<T>> {
+            self.ensure_healthy()?;
+            let r = EventGuardedBuffer::from_stream(&mut self.lease, buffer);
+            self.track(r)
+        }
+
+        /// Orders this stream after the producer event guarding `guarded` and takes the buffer.
+        pub fn receive<T: DeviceCopy>(
+            &mut self,
+            guarded: EventGuardedBuffer<T>,
+        ) -> Result<DeviceBuffer<T>> {
+            self.ensure_healthy()?;
+            let r = guarded.into_buffer_on(&mut self.lease);
+            self.track(r)
+        }
+
+        pub fn copy_from_host_typed<T: DeviceCopy>(
+            &mut self,
+            dst: &mut DeviceBuffer<T>,
+            src: &[T],
+        ) -> Result<()> {
+            self.ensure_healthy()?;
+            let r = self.lease.copy_from_host_typed(dst, src);
+            self.track(r)
+        }
+
+        pub fn copy_to_host_typed<T: DeviceCopy>(
+            &mut self,
+            src: &DeviceBuffer<T>,
+            dst: &mut [T],
+        ) -> Result<()> {
+            self.ensure_healthy()?;
+            let r = self.lease.copy_to_host_typed(src, dst);
+            self.track(r)
+        }
+
+        pub fn launch_axpy_typed<T: NumericElement>(
+            &mut self,
+            alpha: T,
+            x: &DeviceBuffer<T>,
+            y: &mut DeviceBuffer<T>,
+            len: usize,
+            config: LaunchConfig,
+        ) -> Result<()> {
+            self.ensure_healthy()?;
+            let r = self.lease.launch_axpy_typed(alpha, x, y, len, config);
+            self.track(r)
+        }
+
+        pub fn launch_vector_add_typed<T: NumericElement>(
+            &mut self,
+            a: &DeviceBuffer<T>,
+            b: &DeviceBuffer<T>,
+            out: &mut DeviceBuffer<T>,
+            len: usize,
+            config: LaunchConfig,
+        ) -> Result<()> {
+            self.ensure_healthy()?;
+            let r = self.lease.launch_vector_add_typed(a, b, out, len, config);
+            self.track(r)
+        }
+
+        pub fn launch_tensor_axpy<T: NumericElement>(
+            &mut self,
+            alpha: T,
+            x: &DeviceBuffer<T>,
+            x_layout: &TensorLayout,
+            y: &mut DeviceBuffer<T>,
+            y_layout: &TensorLayout,
+            config: LaunchConfig,
+        ) -> Result<()> {
+            self.ensure_healthy()?;
+            let r = self
+                .lease
+                .launch_tensor_axpy(alpha, x, x_layout, y, y_layout, config);
+            self.track(r)
+        }
+
+        #[allow(clippy::too_many_arguments)]
+        pub fn launch_tensor_add_mut<T: NumericElement>(
+            &mut self,
+            a: &DeviceBuffer<T>,
+            a_layout: &TensorLayout,
+            b: &DeviceBuffer<T>,
+            b_layout: &TensorLayout,
+            out: &mut DeviceBuffer<T>,
+            out_layout: &TensorLayout,
+            config: LaunchConfig,
+        ) -> Result<()> {
+            self.ensure_healthy()?;
+            let r = self
+                .lease
+                .launch_tensor_add(a, a_layout, b, b_layout, out, out_layout, config);
+            self.track(r)
+        }
+    }
+
+    struct RawPooledBuffer {
+        raw: *mut CurustDeviceBuffer,
+    }
+
+    // SAFETY: Unique ownership of opaque buffer handle; freed with `curust_buffer_free`.
+    unsafe impl Send for RawPooledBuffer {}
+
+    impl Drop for RawPooledBuffer {
+        fn drop(&mut self) {
+            if !self.raw.is_null() {
+                // SAFETY: `self.raw` was allocated by `curust_device_buffer_alloc` and freed once.
+                unsafe { curust_buffer_free(self.raw) };
+                self.raw = ptr::null_mut();
+            }
+        }
+    }
+
+    /// Reusable bucketed device buffer pool preventing per-operation `cudaMalloc`/`cudaFree`.
+    pub struct DeviceBufferPool {
+        device_id: i32,
+        inner: BucketedBufferPool<RawPooledBuffer>,
+    }
+
+    impl DeviceBufferPool {
+        pub fn new(device_id: i32, max_cached_buffers_per_bucket: usize) -> Self {
+            Self {
+                device_id,
+                inner: BucketedBufferPool::new(max_cached_buffers_per_bucket),
+            }
+        }
+
+        pub fn device_id(&self) -> i32 {
+            self.device_id
+        }
+
+        pub fn stats(&self) -> BufferPoolStats {
+            self.inner.stats()
+        }
+
+        pub fn clear(&self) {
+            self.inner.clear();
+        }
+
+        /// Acquires a reusable buffer with capacity `>= min_len` elements of `T`.
+        pub fn acquire<T: DeviceCopy>(&self, min_len: usize) -> Result<PooledDeviceBuffer<'_, T>> {
+            let key = BufferBucketKey::for_request(DType::Custom, size_of::<T>(), min_len);
+            // Match exact dtype tag so legacy/typed checks always agree.
+            let dtype = curust_core::dtype_of::<T>();
+            let typed_key = BufferBucketKey { dtype, ..key };
+            let buf = if let Some(cached) = self.inner.try_take(typed_key) {
+                let raw_ptr = cached.raw;
+                std::mem::forget(cached);
+                DeviceBuffer {
+                    raw: raw_ptr,
+                    len: typed_key.bucket_len,
+                    device_id: self.device_id,
+                    dtype,
+                    _marker: PhantomData,
+                }
+            } else {
+                DeviceBuffer::<T>::new_on_device(self.device_id, typed_key.bucket_len)?
+            };
+            Ok(PooledDeviceBuffer {
+                pool: self,
+                key: typed_key,
+                buffer: Some(buf),
+                reusable: true,
+            })
+        }
+    }
+
+    /// RAII handle returning a [`DeviceBuffer<T>`] to its [`DeviceBufferPool`] on drop
+    /// (zero `cudaFree` in steady state). Mark tainted to discard instead of recycling.
+    pub struct PooledDeviceBuffer<'a, T: DeviceCopy> {
+        pool: &'a DeviceBufferPool,
+        key: BufferBucketKey,
+        buffer: Option<DeviceBuffer<T>>,
+        reusable: bool,
+    }
+
+    impl<T: DeviceCopy> PooledDeviceBuffer<'_, T> {
+        pub fn mark_tainted(&mut self) {
+            self.reusable = false;
+        }
+    }
+
+    impl<T: DeviceCopy> std::ops::Deref for PooledDeviceBuffer<'_, T> {
+        type Target = DeviceBuffer<T>;
+
+        fn deref(&self) -> &Self::Target {
+            self.buffer
+                .as_ref()
+                .expect("PooledDeviceBuffer present until Drop")
+        }
+    }
+
+    impl<T: DeviceCopy> std::ops::DerefMut for PooledDeviceBuffer<'_, T> {
+        fn deref_mut(&mut self) -> &mut Self::Target {
+            self.buffer
+                .as_mut()
+                .expect("PooledDeviceBuffer present until Drop")
+        }
+    }
+
+    impl<T: DeviceCopy> Drop for PooledDeviceBuffer<'_, T> {
+        fn drop(&mut self) {
+            if let Some(mut buf) = self.buffer.take() {
+                if self.reusable && !buf.raw.is_null() {
+                    let raw = buf.raw;
+                    buf.raw = ptr::null_mut();
+                    drop(buf);
+                    self.pool.inner.put_back(self.key, RawPooledBuffer { raw });
+                }
+                // Otherwise `buf` drops normally and frees its allocation outside the pool mutex.
+            }
+        }
+    }
+
+    /// High-level CUDA backend implementing `ComputeBackend` using a concurrent
+    /// non-blocking stream pool and reusable device buffer pool (no global lock during execution).
     pub struct CudaBackend {
-        ctx: Mutex<CudaContext>,
+        stream_pool: StreamPool,
+        buffer_pool: DeviceBufferPool,
+        legacy_ctx: Mutex<CudaContext>,
         capabilities: BackendCapabilities,
         launch_config: LaunchConfig,
     }
 
     impl CudaBackend {
-        /// Initializes the CUDA backend on the specified device with default launch configuration.
+        /// Initializes the CUDA backend on the specified device with default launch and pool config.
         pub fn new(device_id: i32) -> Result<Self> {
-            Self::with_launch_config(device_id, LaunchConfig::default())
+            Self::with_pool_config(
+                device_id,
+                LaunchConfig::default(),
+                StreamPoolConfig::default(),
+            )
         }
 
-        /// Initializes the CUDA backend with an explicit `LaunchConfig`.
+        /// Initializes the CUDA backend with an explicit `LaunchConfig` and default pool config.
         pub fn with_launch_config(device_id: i32, launch_config: LaunchConfig) -> Result<Self> {
+            Self::with_pool_config(device_id, launch_config, StreamPoolConfig::default())
+        }
+
+        /// Initializes the CUDA backend with explicit launch and stream/buffer pool configs.
+        pub fn with_pool_config(
+            device_id: i32,
+            launch_config: LaunchConfig,
+            pool_config: StreamPoolConfig,
+        ) -> Result<Self> {
             validate_launch_config(launch_config)?;
+            pool_config.validate()?;
             let (count, info) = raw_device_info(device_id)?;
             if info.max_threads_per_block > 0 && info.max_grid_dim_x > 0 {
                 validate_launch_config_for_device(
@@ -1611,28 +2212,48 @@ mod native_impl {
                 total_memory_bytes: Some(info.total_global_mem_bytes),
                 max_threads_per_block: Some(info.max_threads_per_block),
             };
+            let stream_pool = StreamPool::new(device_id, pool_config)?;
+            let buffer_pool =
+                DeviceBufferPool::new(device_id, pool_config.max_cached_buffers_per_bucket);
             let ctx = CudaContext::new(device_id)?;
             Ok(Self {
-                ctx: Mutex::new(ctx),
+                stream_pool,
+                buffer_pool,
+                legacy_ctx: Mutex::new(ctx),
                 capabilities,
                 launch_config,
             })
         }
 
-        /// Provides exclusive access to the underlying `CudaContext` for separated
+        /// Returns a reference to the concurrent non-blocking [`StreamPool`].
+        pub fn stream_pool(&self) -> &StreamPool {
+            &self.stream_pool
+        }
+
+        /// Returns a reference to the reusable [`DeviceBufferPool`].
+        pub fn buffer_pool(&self) -> &DeviceBufferPool {
+            &self.buffer_pool
+        }
+
+        /// Leases a stream from the backend's pool (no lock held during GPU execution).
+        pub fn lease_stream(&self) -> Result<StreamLease<'_>> {
+            self.stream_pool.acquire()
+        }
+
+        /// Provides exclusive access to the legacy `CudaContext` for separated
         /// allocation, transfer, kernel launch, and synchronization measurements.
         pub fn with_context<F, R>(&self, f: F) -> Result<R>
         where
             F: FnOnce(&mut CudaContext) -> Result<R>,
         {
             let mut guard = self
-                .ctx
+                .legacy_ctx
                 .lock()
                 .map_err(|_| CuRustError::CudaRuntime("CUDA context mutex poisoned".to_owned()))?;
             f(&mut guard)
         }
 
-        /// Executes typed AXPY (`y = alpha * x + y`) for any [`NumericElement`].
+        /// Executes typed AXPY (`y = alpha * x + y`) for any [`NumericElement`] on a pooled stream.
         pub fn axpy_typed<T: NumericElement>(&self, alpha: T, x: &[T], y: &mut [T]) -> Result<()> {
             if x.len() != y.len() {
                 return Err(CuRustError::LengthMismatch {
@@ -1643,19 +2264,25 @@ mod native_impl {
             if x.is_empty() {
                 return Ok(());
             }
-            let cfg = self.launch_config;
-            self.with_context(|ctx| {
-                let mut d_x = ctx.alloc_typed::<T>(x.len())?;
-                let mut d_y = ctx.alloc_typed::<T>(y.len())?;
-                ctx.copy_from_host_typed(&mut d_x, x)?;
-                ctx.copy_from_host_typed(&mut d_y, y)?;
-                ctx.launch_axpy_typed(alpha, &d_x, &mut d_y, cfg)?;
-                ctx.copy_to_host_typed(&d_y, y)?;
+            let n = x.len();
+            let mut stream = self.stream_pool.acquire()?;
+            let mut d_x = self.buffer_pool.acquire::<T>(n)?;
+            let mut d_y = self.buffer_pool.acquire::<T>(n)?;
+            let res = (|| {
+                stream.copy_from_host_typed(&mut d_x, x)?;
+                stream.copy_from_host_typed(&mut d_y, y)?;
+                stream.launch_axpy_typed(alpha, &d_x, &mut d_y, n, self.launch_config)?;
+                stream.copy_to_host_typed(&d_y, y)?;
                 Ok(())
-            })
+            })();
+            if res.is_err() && stream.is_poisoned() {
+                d_x.mark_tainted();
+                d_y.mark_tainted();
+            }
+            res
         }
 
-        /// Executes typed vector add (`out = a + b`) for any [`NumericElement`].
+        /// Executes typed vector add (`out = a + b`) for any [`NumericElement`] on a pooled stream.
         pub fn vector_add_typed<T: NumericElement>(
             &self,
             a: &[T],
@@ -1677,20 +2304,27 @@ mod native_impl {
             if a.is_empty() {
                 return Ok(());
             }
-            let cfg = self.launch_config;
-            self.with_context(|ctx| {
-                let mut d_a = ctx.alloc_typed::<T>(a.len())?;
-                let mut d_b = ctx.alloc_typed::<T>(b.len())?;
-                let mut d_out = ctx.alloc_typed::<T>(out.len())?;
-                ctx.copy_from_host_typed(&mut d_a, a)?;
-                ctx.copy_from_host_typed(&mut d_b, b)?;
-                ctx.launch_vector_add_typed(&d_a, &d_b, &mut d_out, cfg)?;
-                ctx.copy_to_host_typed(&d_out, out)?;
+            let n = a.len();
+            let mut stream = self.stream_pool.acquire()?;
+            let mut d_a = self.buffer_pool.acquire::<T>(n)?;
+            let mut d_b = self.buffer_pool.acquire::<T>(n)?;
+            let mut d_out = self.buffer_pool.acquire::<T>(n)?;
+            let res = (|| {
+                stream.copy_from_host_typed(&mut d_a, a)?;
+                stream.copy_from_host_typed(&mut d_b, b)?;
+                stream.launch_vector_add_typed(&d_a, &d_b, &mut d_out, n, self.launch_config)?;
+                stream.copy_to_host_typed(&d_out, out)?;
                 Ok(())
-            })
+            })();
+            if res.is_err() && stream.is_poisoned() {
+                d_a.mark_tainted();
+                d_b.mark_tainted();
+                d_out.mark_tainted();
+            }
+            res
         }
 
-        /// Executes strided tensor AXPY (`y = alpha * x + y`) on equal-shape views.
+        /// Executes strided tensor AXPY (`y = alpha * x + y`) on a pooled stream.
         pub fn tensor_axpy<T: NumericElement>(
             &self,
             alpha: T,
@@ -1701,19 +2335,31 @@ mod native_impl {
             if x.is_empty() {
                 return Ok(());
             }
-            let cfg = self.launch_config;
-            self.with_context(|ctx| {
-                let mut d_x = ctx.alloc_typed::<T>(x.data().len())?;
-                let mut d_y = ctx.alloc_typed::<T>(y.data().len())?;
-                ctx.copy_from_host_typed(&mut d_x, x.data())?;
-                ctx.copy_from_host_typed(&mut d_y, y.data())?;
-                ctx.launch_tensor_axpy(alpha, &d_x, x.layout(), &mut d_y, y.layout(), cfg)?;
-                ctx.copy_to_host_typed(&d_y, y.data_mut())?;
+            let mut stream = self.stream_pool.acquire()?;
+            let mut d_x = self.buffer_pool.acquire::<T>(x.data().len())?;
+            let mut d_y = self.buffer_pool.acquire::<T>(y.data().len())?;
+            let res = (|| {
+                stream.copy_from_host_typed(&mut d_x, x.data())?;
+                stream.copy_from_host_typed(&mut d_y, y.data())?;
+                stream.launch_tensor_axpy(
+                    alpha,
+                    &d_x,
+                    x.layout(),
+                    &mut d_y,
+                    y.layout(),
+                    self.launch_config,
+                )?;
+                stream.copy_to_host_typed(&d_y, y.data_mut())?;
                 Ok(())
-            })
+            })();
+            if res.is_err() && stream.is_poisoned() {
+                d_x.mark_tainted();
+                d_y.mark_tainted();
+            }
+            res
         }
 
-        /// Executes strided tensor addition (`out = a + b`) on equal-shape views.
+        /// Executes strided tensor addition (`out = a + b`) on a pooled stream.
         pub fn tensor_add<T: NumericElement>(
             &self,
             a: &TensorView<'_, T>,
@@ -1725,25 +2371,31 @@ mod native_impl {
             if a.is_empty() {
                 return Ok(());
             }
-            let cfg = self.launch_config;
-            self.with_context(|ctx| {
-                let mut d_a = ctx.alloc_typed::<T>(a.data().len())?;
-                let mut d_b = ctx.alloc_typed::<T>(b.data().len())?;
-                let mut d_out = ctx.alloc_typed::<T>(out.data().len())?;
-                ctx.copy_from_host_typed(&mut d_a, a.data())?;
-                ctx.copy_from_host_typed(&mut d_b, b.data())?;
-                ctx.launch_tensor_add(
+            let mut stream = self.stream_pool.acquire()?;
+            let mut d_a = self.buffer_pool.acquire::<T>(a.data().len())?;
+            let mut d_b = self.buffer_pool.acquire::<T>(b.data().len())?;
+            let mut d_out = self.buffer_pool.acquire::<T>(out.data().len())?;
+            let res = (|| {
+                stream.copy_from_host_typed(&mut d_a, a.data())?;
+                stream.copy_from_host_typed(&mut d_b, b.data())?;
+                stream.launch_tensor_add_mut(
                     &d_a,
                     a.layout(),
                     &d_b,
                     b.layout(),
                     &mut d_out,
                     out.layout(),
-                    cfg,
+                    self.launch_config,
                 )?;
-                ctx.copy_to_host_typed(&d_out, out.data_mut())?;
+                stream.copy_to_host_typed(&d_out, out.data_mut())?;
                 Ok(())
-            })
+            })();
+            if res.is_err() && stream.is_poisoned() {
+                d_a.mark_tainted();
+                d_b.mark_tainted();
+                d_out.mark_tainted();
+            }
+            res
         }
     }
 
@@ -1757,38 +2409,11 @@ mod native_impl {
         }
 
         fn axpy(&self, alpha: f32, x: &[f32], y: &mut [f32]) -> Result<()> {
-            validate_axpy_slices(x, y)?;
-            if x.is_empty() {
-                return Ok(());
-            }
-            let cfg = self.launch_config;
-            self.with_context(|ctx| {
-                let mut d_x = ctx.alloc_buffer(x.len())?;
-                let mut d_y = ctx.alloc_buffer(y.len())?;
-                ctx.copy_from_host(&mut d_x, x)?;
-                ctx.copy_from_host(&mut d_y, y)?;
-                ctx.launch_axpy(alpha, &d_x, &mut d_y, cfg)?;
-                ctx.copy_to_host(&d_y, y)?;
-                Ok(())
-            })
+            self.axpy_typed(alpha, x, y)
         }
 
         fn vector_add(&self, a: &[f32], b: &[f32], out: &mut [f32]) -> Result<()> {
-            validate_vector_add_slices(a, b, out)?;
-            if a.is_empty() {
-                return Ok(());
-            }
-            let cfg = self.launch_config;
-            self.with_context(|ctx| {
-                let mut d_a = ctx.alloc_buffer(a.len())?;
-                let mut d_b = ctx.alloc_buffer(b.len())?;
-                let mut d_out = ctx.alloc_buffer(out.len())?;
-                ctx.copy_from_host(&mut d_a, a)?;
-                ctx.copy_from_host(&mut d_b, b)?;
-                ctx.launch_vector_add(&d_a, &d_b, &mut d_out, cfg)?;
-                ctx.copy_to_host(&d_out, out)?;
-                Ok(())
-            })
+            self.vector_add_typed(a, b, out)
         }
     }
 }
@@ -1850,6 +2475,18 @@ mod stub_impl {
     }
 
     impl<T: DeviceCopy> DeviceBuffer<T> {
+        pub fn new_on_device(_device_id: i32, _len: usize) -> Result<Self> {
+            Err(unavailable_err())
+        }
+
+        pub fn new_on_device_with_layout(
+            _device_id: i32,
+            _len: usize,
+            _layout: &TypeLayout,
+        ) -> Result<Self> {
+            Err(unavailable_err())
+        }
+
         pub fn len(&self) -> usize {
             self.len
         }
@@ -2291,6 +2928,190 @@ mod stub_impl {
         }
     }
 
+    pub struct EventGuardedBuffer<T: DeviceCopy> {
+        _marker: PhantomData<DeviceBuffer<T>>,
+    }
+
+    impl<T: DeviceCopy> EventGuardedBuffer<T> {
+        pub fn from_stream(_producer: &mut CudaStream, _buffer: DeviceBuffer<T>) -> Result<Self> {
+            Err(unavailable_err())
+        }
+
+        pub fn into_buffer_on(self, _consumer: &mut CudaStream) -> Result<DeviceBuffer<T>> {
+            Err(unavailable_err())
+        }
+
+        pub fn wait(self) -> Result<DeviceBuffer<T>> {
+            Err(unavailable_err())
+        }
+    }
+
+    pub struct StreamPool;
+
+    impl StreamPool {
+        pub fn new(_device_id: i32, _config: StreamPoolConfig) -> Result<Self> {
+            Err(unavailable_err())
+        }
+
+        pub fn device_id(&self) -> i32 {
+            0
+        }
+
+        pub fn stats(&self) -> StreamPoolStats {
+            StreamPoolStats {
+                capacity: 0,
+                available: 0,
+                live_count: 0,
+                poisoned_replacements: 0,
+                failed_replacements: 0,
+            }
+        }
+
+        pub fn acquire(&self) -> Result<StreamLease<'_>> {
+            Err(unavailable_err())
+        }
+
+        pub fn try_acquire(&self) -> Result<Option<StreamLease<'_>>> {
+            Err(unavailable_err())
+        }
+    }
+
+    pub struct StreamLease<'a> {
+        _marker: PhantomData<&'a StreamPool>,
+    }
+
+    impl StreamLease<'_> {
+        pub fn is_poisoned(&self) -> bool {
+            false
+        }
+
+        pub fn mark_poisoned(&mut self) {}
+
+        pub fn device_id(&self) -> i32 {
+            0
+        }
+
+        pub fn synchronize(&mut self) -> Result<()> {
+            Err(unavailable_err())
+        }
+
+        pub fn wait_event(&mut self, _event: &CudaEvent) -> Result<()> {
+            Err(unavailable_err())
+        }
+
+        pub fn record_event(&mut self, _enable_timing: bool) -> Result<CudaEvent> {
+            Err(unavailable_err())
+        }
+
+        pub fn handoff<T: DeviceCopy>(
+            &mut self,
+            _buffer: DeviceBuffer<T>,
+        ) -> Result<EventGuardedBuffer<T>> {
+            Err(unavailable_err())
+        }
+
+        pub fn receive<T: DeviceCopy>(
+            &mut self,
+            _guarded: EventGuardedBuffer<T>,
+        ) -> Result<DeviceBuffer<T>> {
+            Err(unavailable_err())
+        }
+
+        pub fn copy_from_host_typed<T: DeviceCopy>(
+            &mut self,
+            _dst: &mut DeviceBuffer<T>,
+            _src: &[T],
+        ) -> Result<()> {
+            Err(unavailable_err())
+        }
+
+        pub fn copy_to_host_typed<T: DeviceCopy>(
+            &mut self,
+            _src: &DeviceBuffer<T>,
+            _dst: &mut [T],
+        ) -> Result<()> {
+            Err(unavailable_err())
+        }
+
+        pub fn launch_axpy_typed<T: NumericElement>(
+            &mut self,
+            _alpha: T,
+            _x: &DeviceBuffer<T>,
+            _y: &mut DeviceBuffer<T>,
+            _len: usize,
+            _config: LaunchConfig,
+        ) -> Result<()> {
+            Err(unavailable_err())
+        }
+
+        pub fn launch_vector_add_typed<T: NumericElement>(
+            &mut self,
+            _a: &DeviceBuffer<T>,
+            _b: &DeviceBuffer<T>,
+            _out: &mut DeviceBuffer<T>,
+            _len: usize,
+            _config: LaunchConfig,
+        ) -> Result<()> {
+            Err(unavailable_err())
+        }
+
+        pub fn launch_tensor_axpy<T: NumericElement>(
+            &mut self,
+            _alpha: T,
+            _x: &DeviceBuffer<T>,
+            _x_layout: &TensorLayout,
+            _y: &mut DeviceBuffer<T>,
+            _y_layout: &TensorLayout,
+            _config: LaunchConfig,
+        ) -> Result<()> {
+            Err(unavailable_err())
+        }
+
+        #[allow(clippy::too_many_arguments)]
+        pub fn launch_tensor_add_mut<T: NumericElement>(
+            &mut self,
+            _a: &DeviceBuffer<T>,
+            _a_layout: &TensorLayout,
+            _b: &DeviceBuffer<T>,
+            _b_layout: &TensorLayout,
+            _out: &mut DeviceBuffer<T>,
+            _out_layout: &TensorLayout,
+            _config: LaunchConfig,
+        ) -> Result<()> {
+            Err(unavailable_err())
+        }
+    }
+
+    pub struct DeviceBufferPool;
+
+    impl DeviceBufferPool {
+        pub fn new(_device_id: i32, _max_cached_buffers_per_bucket: usize) -> Self {
+            Self
+        }
+
+        pub fn device_id(&self) -> i32 {
+            0
+        }
+
+        pub fn stats(&self) -> BufferPoolStats {
+            BufferPoolStats::default()
+        }
+
+        pub fn clear(&self) {}
+
+        pub fn acquire<T: DeviceCopy>(&self, _min_len: usize) -> Result<PooledDeviceBuffer<'_, T>> {
+            Err(unavailable_err())
+        }
+    }
+
+    pub struct PooledDeviceBuffer<'a, T: DeviceCopy> {
+        _marker: PhantomData<&'a DeviceBuffer<T>>,
+    }
+
+    impl<T: DeviceCopy> PooledDeviceBuffer<'_, T> {
+        pub fn mark_tainted(&mut self) {}
+    }
+
     pub struct CudaBackend;
 
     impl CudaBackend {
@@ -2299,6 +3120,26 @@ mod stub_impl {
         }
 
         pub fn with_launch_config(_device_id: i32, _launch_config: LaunchConfig) -> Result<Self> {
+            Err(unavailable_err())
+        }
+
+        pub fn with_pool_config(
+            _device_id: i32,
+            _launch_config: LaunchConfig,
+            _pool_config: StreamPoolConfig,
+        ) -> Result<Self> {
+            Err(unavailable_err())
+        }
+
+        pub fn stream_pool(&self) -> &StreamPool {
+            unreachable!("stub CudaBackend cannot be constructed")
+        }
+
+        pub fn buffer_pool(&self) -> &DeviceBufferPool {
+            unreachable!("stub CudaBackend cannot be constructed")
+        }
+
+        pub fn lease_stream(&self) -> Result<StreamLease<'_>> {
             Err(unavailable_err())
         }
 
