@@ -4,6 +4,30 @@ All notable changes to CuRust are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.6.0] - 2026-12-23 (Prerelease — GPU runtime unverified)
+
+### Added
+- Exhaustive validation tests (`tests/correctness/cpu_gpu_parity.rs`) covering all four numeric dtypes (`f32`, `f64`, `i32`, `i64`) across `axpy_typed`, `vector_add_typed`, `tensor_axpy`, and `tensor_add`; sizes `0, 1, 7, 255, 256, 257, 4096, 65_537, 262_144`; wrapping `i32`/`i64` `MIN`/`MAX`; IEEE-754 `NaN`, `+Inf`, `-Inf`, `-0.0`, and subnormals; invalid shape/stride/offset/aliasing rejection; and a deterministic `xorshift64` property test over 320 randomized strided layouts up to rank 5.
+- Concurrency and lifecycle stress tests: 8-thread × 40-iteration `Executor` stress test across all dtypes and transposed tensors (`tests/integration/hybrid_execution.rs`), GPU-gated 64-iteration alloc/teardown and pinned round-trip stress test, 12-thread `ResourcePool` stress test with periodic lease poisoning and leak accounting (`crates/cuda-backend/src/pool.rs`), and 500-iteration C++ error-injection stress loop (`native/bridge/tests/bridge_tests.cpp`).
+- Expanded Criterion benchmark harness (`benches/compute_bench.rs`) with `cpu_typed_compute`, `cpu_strided_tensor`, and GPU-gated `cuda_async_pinned`; recorded verbatim Phase 6 CPU output and honest Phase 0 vs. Phase 6 comparison in `docs/benchmarks/phase6.md`.
+- Expanded GitHub Actions CI (`.github/workflows/ci.yml`) with `cmake-asan-ubsan`, `miri-check` (CPU crates, strict leak checking enabled), and `cuda-compile-only` (`nvidia/cuda:12.4.1-devel-ubuntu22.04`, SM `75;80;86;89`, CTest, Clippy, `--no-run`, no GPU runtime).
+- Runnable example `examples/typed_strided_tensors.rs` demonstrating `f64` AXPY, `i32` wrapping addition, and transposed `f32` strided tensor addition.
+
+### Fixed
+- `native_impl::CudaEvent::new` field initialization bug (`timing_enabled: enable_timing`) surfaced by the new `cuda-compile-only` CI job.
+- `curust-sdk` `clippy::large_enum_variant` under `CURUST_ENABLE_CUDA=ON` by boxing `CudaBackend` inside `ActiveBackend`.
+- Missing stream-scoped methods (`copy_from_host_typed`, `copy_to_host_typed`, `launch_axpy_typed`, `launch_vector_add_typed`, `launch_tensor_axpy`, `launch_tensor_add`) on `stub_impl::CudaStream` to maintain stub/native API parity.
+- Guarded the intentional `std::mem::forget` leak test in `crates/cuda-backend/src/lib.rs` under `#[cfg(not(miri))]` so global Miri leak checking remains active across all unit tests.
+
+### Changed
+- Added `#[inline]` to `NumericElement` trait impl methods (`add_op`, `mul_add_op`, `to_raw_bits`, `from_raw_bits`) for all four numeric types in `crates/core/src/dtype.rs`.
+- Updated `README.md` (with Supported Hardware / CUDA / OS Matrix), `CONTRIBUTING.md`, `docs/performance.md`, `AGENTS.md`, and `docs/UPGRADE_STATUS.md`.
+
+### Verification Status
+- All 5 GitHub Actions CI jobs passed on PR #13: `Rust CPU Build & Tests`, `Native CMake CPU-Stub Build`, `Native CMake ASan/UBSan Tests`, `Miri Undefined Behavior Check (CPU Crates)`, and `CUDA Compile-Only (No GPU Runtime)`.
+- Verified locally on Windows 11 / MSVC 2022 (`CURUST_ENABLE_CUDA=OFF`): `cargo fmt`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace -- --nocapture`, both examples, CMake CPU-stub + CTest, and Criterion CPU benchmarks.
+- **GPU runtime unverified**: no NVIDIA GPU is available locally or in CI; `compute-sanitizer`, real CUDA execution/parity, and multi-stream overlap remain unverified. Phase 7 (Python bindings) is gated on real GPU verification.
+
 ## [0.5.0] - 2026-12-23 (Prerelease — GPU runtime unverified)
 
 ### Added
