@@ -127,5 +127,4 @@ jobs:
       - name: Run cargo-deny
         uses: EmbarkStudios/cargo-deny-action@v2
         with:
-          command: check
-          arguments: advisories licenses sources
+          command: check advisories licenses sources
