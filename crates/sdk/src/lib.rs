@@ -1,10 +1,13 @@
 pub use curust_core::{
-    BackendCapabilities, BackendKind, BackendPreference, ComputeBackend, CuRustError, LaunchConfig,
-    Result,
+    as_device_bytes, as_device_bytes_mut, assert_device_layout, dtype_of, validate_kernel_dtype,
+    validate_layout_match, validate_type_layout, BackendCapabilities, BackendKind,
+    BackendPreference, ComputeBackend, CuRustError, CurustRawDType, DType, DeviceCopy, FieldLayout,
+    LaunchConfig, NumericElement, Pod, Result, TypeLayout, Zeroable, MAX_SUPPORTED_ALIGN,
 };
 pub use curust_cpu_backend::CpuBackend;
 pub use curust_cuda_backend::{
-    device_count, device_info, is_cuda_available, CudaBackend, CudaContext, CudaDeviceBuffer,
+    device_count, device_info, is_cuda_available, validate_type_layout_ffi, CudaBackend,
+    CudaContext, CudaDeviceBuffer,
 };
 
 /// Configuration for initializing a CuRust hybrid [`Executor`].

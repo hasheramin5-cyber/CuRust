@@ -13,6 +13,7 @@ curust-cpu-backend = { workspace = true }
 curust-cuda-backend = { workspace = true }
 
 [dev-dependencies]
+bytemuck = { workspace = true }
 criterion = { workspace = true }
 
 [[test]]
