@@ -328,3 +328,79 @@ fn async_pinned_ownership_transfer_roundtrip() {
     assert_eq!(recovered_h.len(), 4);
     assert_eq!(recovered_d.len(), 8);
 }
+
+#[test]
+fn concurrent_stream_pool_and_event_handoff() {
+    use curust_sdk::{ComputeBackend, StreamPoolConfig};
+    use std::sync::Arc;
+    use std::thread;
+    use std::time::Instant;
+
+    if !require_or_skip_cuda("concurrent_stream_pool_and_event_handoff") {
+        return;
+    }
+
+    let backend = Arc::new(
+        CudaBackend::with_pool_config(
+            0,
+            LaunchConfig::default(),
+            StreamPoolConfig {
+                pool_size: 4,
+                max_cached_buffers_per_bucket: 8,
+            },
+        )
+        .expect("CUDA backend with stream pool"),
+    );
+
+    // 4 threads execute concurrently without global serialization; buffers are reused.
+    let t_start = Instant::now();
+    let handles: Vec<_> = (0..4)
+        .map(|tid| {
+            let b = Arc::clone(&backend);
+            thread::spawn(move || {
+                let x = vec![tid as f32 + 1.0; 1024];
+                for _ in 0..8 {
+                    let mut y = vec![2.0_f32; 1024];
+                    b.axpy(3.0, &x, &mut y).unwrap();
+                    let expected = 3.0 * (tid as f32 + 1.0) + 2.0;
+                    assert!(y.iter().all(|&v| (v - expected).abs() < 1e-5));
+                }
+            })
+        })
+        .collect();
+    for h in handles {
+        h.join().unwrap();
+    }
+    let multi_elapsed = t_start.elapsed();
+    let pool_stats = backend.buffer_pool().stats();
+    eprintln!(
+        "Stream pool 4-thread run elapsed={multi_elapsed:?}, buffer_pool_hits={}, misses={}, cached={}",
+        pool_stats.hits, pool_stats.misses, pool_stats.cached_buffers
+    );
+    assert!(
+        pool_stats.hits > 0,
+        "expected buffer pool reuse across iterations"
+    );
+
+    // Cross-stream EventGuardedBuffer handoff: stream A writes d_x, stream B waits and reads d_x.
+    let mut s_a = backend.lease_stream().unwrap();
+    let mut s_b = backend.lease_stream().unwrap();
+    let n = 256;
+    let host_x: Vec<f32> = (0..n).map(|i| i as f32).collect();
+    let host_y_init = vec![10.0_f32; n];
+    let mut d_x = curust_sdk::DeviceBuffer::<f32>::new_on_device(0, n).unwrap();
+    let mut d_y = curust_sdk::DeviceBuffer::<f32>::new_on_device(0, n).unwrap();
+
+    s_a.copy_from_host_typed(&mut d_x, &host_x).unwrap();
+    let guarded_x = s_a.handoff(d_x).unwrap();
+
+    s_b.copy_from_host_typed(&mut d_y, &host_y_init).unwrap();
+    let d_x_on_b = s_b.receive(guarded_x).unwrap();
+    s_b.launch_axpy_typed(2.0_f32, &d_x_on_b, &mut d_y, n, LaunchConfig::default())
+        .unwrap();
+    let mut host_out = vec![0.0_f32; n];
+    s_b.copy_to_host_typed(&d_y, &mut host_out).unwrap();
+    for (i, &val) in host_out.iter().enumerate() {
+        assert!((val - (2.0 * i as f32 + 10.0)).abs() < 1e-5);
+    }
+}

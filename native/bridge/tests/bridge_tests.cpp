@@ -585,6 +585,106 @@ void test_async_pinned_transfers() {
           CURUST_STATUS_INVALID_ARGUMENT);
 }
 
+void test_stream_scoped_ops_and_standalone_alloc() {
+    CurustTypeLayout f32_layout{CURUST_DTYPE_F32, 4u, 4u, 0u, nullptr};
+    CurustTypeLayout bad_layout{CURUST_DTYPE_F32, 8u, 4u, 0u, nullptr};
+    const size_t overflow_f32 = (std::numeric_limits<size_t>::max() / sizeof(float)) + 1;
+
+    CurustDeviceBuffer* out_buf = nullptr;
+    CHECK(curust_device_buffer_alloc(0, 4u, nullptr, &out_buf) == CURUST_STATUS_NULL_POINTER);
+    CHECK(curust_device_buffer_alloc(0, 4u, &f32_layout, nullptr) == CURUST_STATUS_NULL_POINTER);
+    CHECK(curust_device_buffer_alloc(0, 4u, &bad_layout, &out_buf) ==
+          CURUST_STATUS_INVALID_ARGUMENT);
+    CHECK(curust_device_buffer_alloc(0, overflow_f32, &f32_layout, &out_buf) ==
+          CURUST_STATUS_INVALID_ARGUMENT);
+
+    CurustStream s0{};
+    s0.device_id = 0;
+    s0.max_threads_per_block = 512;
+    s0.max_grid_dim_x = 1024;
+    s0.last_error = "stale error";
+
+    curust_stream_clear_error(&s0);
+    CHECK(std::strcmp(curust_stream_last_error(&s0), "") == 0);
+    curust_stream_clear_error(nullptr);
+
+    CurustDeviceBuffer f32_pool_buf{};
+    f32_pool_buf.device_id = 0;
+    f32_pool_buf.len = 64u;
+    f32_pool_buf.elem_size = sizeof(float);
+    f32_pool_buf.dtype = CURUST_DTYPE_F32;
+
+    CurustDeviceBuffer custom_buf{};
+    custom_buf.device_id = 0;
+    custom_buf.len = 64u;
+    custom_buf.elem_size = 16u;
+    custom_buf.dtype = CURUST_DTYPE_CUSTOM;
+
+    CurustDeviceBuffer dev1_buf{};
+    dev1_buf.device_id = 1;
+    dev1_buf.len = 64u;
+    dev1_buf.elem_size = sizeof(float);
+    dev1_buf.dtype = CURUST_DTYPE_F32;
+
+    float host[4] = {1.0f, 2.0f, 3.0f, 4.0f};
+    CurustScalar alpha_f32{CURUST_DTYPE_F32, 0u, 0u};
+    CurustScalar alpha_custom{CURUST_DTYPE_CUSTOM, 0u, 0u};
+    CurustLaunchConfig ok_cfg{256, 0};
+    CurustLaunchConfig bad_cfg{1024, 0};
+
+    // Per-stream copy guards and stale error clearing.
+    s0.last_error = "stale";
+    CHECK(curust_stream_copy_from_host_bytes(&s0, &f32_pool_buf, host, 0u, &f32_layout) ==
+          CURUST_STATUS_OK);
+    CHECK(std::strcmp(curust_stream_last_error(&s0), "") == 0);
+
+    CHECK(curust_stream_copy_from_host_bytes(&s0, &dev1_buf, host, 4u, &f32_layout) ==
+          CURUST_STATUS_INVALID_ARGUMENT);
+    CHECK(std::strlen(curust_stream_last_error(&s0)) > 0);
+    CHECK(curust_stream_copy_to_host_bytes(&s0, &dev1_buf, host, 4u, &f32_layout) ==
+          CURUST_STATUS_INVALID_ARGUMENT);
+    CHECK(curust_stream_copy_from_host_bytes(&s0, &f32_pool_buf, host, 65u, &f32_layout) ==
+          CURUST_STATUS_INVALID_ARGUMENT);
+    CHECK(curust_stream_copy_to_host_bytes(&s0, &f32_pool_buf, host, overflow_f32, &f32_layout) ==
+          CURUST_STATUS_INVALID_ARGUMENT);
+
+    // Oversized pooled buffer with smaller len_elements == 0 succeeds; > capacity fails.
+    CHECK(curust_stream_launch_axpy_typed(&s0, alpha_f32, &f32_pool_buf, &f32_pool_buf, 0u,
+                                          ok_cfg) == CURUST_STATUS_OK);
+    CHECK(curust_stream_launch_axpy_typed(&s0, alpha_f32, &f32_pool_buf, &f32_pool_buf, 65u,
+                                          ok_cfg) == CURUST_STATUS_INVALID_ARGUMENT);
+    CHECK(curust_stream_launch_axpy_typed(&s0, alpha_custom, &custom_buf, &custom_buf, 4u,
+                                          ok_cfg) == CURUST_STATUS_UNSUPPORTED);
+    CHECK(curust_stream_launch_axpy_typed(&s0, alpha_f32, &f32_pool_buf, &f32_pool_buf, 4u,
+                                          bad_cfg) == CURUST_STATUS_INVALID_ARGUMENT);
+    CHECK(curust_stream_launch_axpy_typed(&s0, alpha_f32, &dev1_buf, &f32_pool_buf, 4u,
+                                          ok_cfg) == CURUST_STATUS_INVALID_ARGUMENT);
+
+    CHECK(curust_stream_launch_vector_add_typed(&s0, &f32_pool_buf, &f32_pool_buf, &f32_pool_buf,
+                                                0u, ok_cfg) == CURUST_STATUS_OK);
+    CHECK(curust_stream_launch_vector_add_typed(&s0, &f32_pool_buf, &f32_pool_buf, &f32_pool_buf,
+                                                65u, ok_cfg) == CURUST_STATUS_INVALID_ARGUMENT);
+    CHECK(curust_stream_launch_vector_add_typed(&s0, &custom_buf, &custom_buf, &custom_buf, 4u,
+                                                ok_cfg) == CURUST_STATUS_UNSUPPORTED);
+
+    // Stream-scoped strided tensor guards.
+    CurustStridedTensorDesc empty_desc{};
+    empty_desc.dtype = CURUST_DTYPE_F32;
+    empty_desc.rank = 1u;
+    empty_desc.shape[0] = 0u;
+    empty_desc.strides[0] = 1;
+    CHECK(curust_stream_launch_tensor_axpy(&s0, alpha_f32, &f32_pool_buf, &empty_desc,
+                                           &f32_pool_buf, &empty_desc, ok_cfg) == CURUST_STATUS_OK);
+    CHECK(curust_stream_launch_tensor_add(&s0, &f32_pool_buf, &empty_desc, &f32_pool_buf,
+                                          &empty_desc, &f32_pool_buf, &empty_desc,
+                                          ok_cfg) == CURUST_STATUS_OK);
+    CHECK(curust_stream_launch_tensor_axpy(&s0, alpha_f32, &dev1_buf, &empty_desc, &f32_pool_buf,
+                                           &empty_desc, ok_cfg) == CURUST_STATUS_INVALID_ARGUMENT);
+    CHECK(curust_stream_launch_tensor_add(&s0, &dev1_buf, &empty_desc, &f32_pool_buf, &empty_desc,
+                                          &f32_pool_buf, &empty_desc,
+                                          ok_cfg) == CURUST_STATUS_INVALID_ARGUMENT);
+}
+
 } // namespace
 
 int main() {
@@ -597,6 +697,7 @@ int main() {
     test_typed_buffers_pinned_streams_and_events();
     test_typed_and_strided_tensor_launches();
     test_async_pinned_transfers();
+    test_stream_scoped_ops_and_standalone_alloc();
 
     if (g_failures != 0) {
         std::fprintf(stderr, "curust_bridge_tests: %d failure(s)\n", g_failures);
