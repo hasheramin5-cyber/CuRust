@@ -493,6 +493,98 @@ void test_typed_and_strided_tensor_launches() {
                                    &shape_a, cfg) == CURUST_STATUS_INVALID_ARGUMENT);
 }
 
+void test_async_pinned_transfers() {
+    CurustContext ctx{};
+    ctx.device_id = 0;
+
+    CurustStream stream{};
+    stream.device_id = 0;
+
+    CurustEvent ev{};
+    ev.device_id = 0;
+    ev.timing_enabled = false;
+
+    CurustEvent ev_other{};
+    ev_other.device_id = 1;
+
+    CurustPinnedBuffer pin_f32{};
+    pin_f32.device_id = 0;
+    pin_f32.len = 16;
+    pin_f32.elem_size = sizeof(float);
+    pin_f32.dtype = CURUST_DTYPE_F32;
+
+    CurustDeviceBuffer dev_f32{};
+    dev_f32.device_id = 0;
+    dev_f32.len = 16;
+    dev_f32.elem_size = sizeof(float);
+    dev_f32.dtype = CURUST_DTYPE_F32;
+
+    CurustDeviceBuffer dev_f64{};
+    dev_f64.device_id = 0;
+    dev_f64.len = 16;
+    dev_f64.elem_size = sizeof(double);
+    dev_f64.dtype = CURUST_DTYPE_F64;
+
+    CurustPinnedBuffer pin_other{};
+    pin_other.device_id = 1;
+    pin_other.len = 16;
+    pin_other.elem_size = sizeof(float);
+    pin_other.dtype = CURUST_DTYPE_F32;
+
+    const size_t overflow_f32 = (std::numeric_limits<size_t>::max() / sizeof(float)) + 1;
+
+    // Null pointer guards.
+    CHECK(curust_stream_copy_h2d_async(nullptr, &pin_f32, &dev_f32, 4u, &ev) ==
+          CURUST_STATUS_NULL_POINTER);
+    CHECK(curust_stream_copy_h2d_async(&stream, nullptr, &dev_f32, 4u, &ev) ==
+          CURUST_STATUS_NULL_POINTER);
+    CHECK(curust_stream_copy_h2d_async(&stream, &pin_f32, nullptr, 4u, &ev) ==
+          CURUST_STATUS_NULL_POINTER);
+    CHECK(curust_stream_copy_h2d_async(&stream, &pin_f32, &dev_f32, 4u, nullptr) ==
+          CURUST_STATUS_NULL_POINTER);
+
+    CHECK(curust_stream_copy_d2h_async(nullptr, &dev_f32, &pin_f32, 4u, &ev) ==
+          CURUST_STATUS_NULL_POINTER);
+    CHECK(curust_context_copy_h2d_async(nullptr, &pin_f32, &dev_f32, 4u, &ev) ==
+          CURUST_STATUS_NULL_POINTER);
+    CHECK(curust_context_copy_d2h_async(nullptr, &dev_f32, &pin_f32, 4u, &ev) ==
+          CURUST_STATUS_NULL_POINTER);
+
+    // Device mismatch across stream/context, pinned buffer, device buffer, and event.
+    CHECK(curust_stream_copy_h2d_async(&stream, &pin_other, &dev_f32, 4u, &ev) ==
+          CURUST_STATUS_INVALID_ARGUMENT);
+    CHECK(curust_stream_copy_h2d_async(&stream, &pin_f32, &dev_f32, 4u, &ev_other) ==
+          CURUST_STATUS_INVALID_ARGUMENT);
+    CHECK(curust_stream_copy_d2h_async(&stream, &dev_f32, &pin_other, 4u, &ev) ==
+          CURUST_STATUS_INVALID_ARGUMENT);
+    CHECK(curust_context_copy_h2d_async(&ctx, &pin_other, &dev_f32, 4u, &ev) ==
+          CURUST_STATUS_INVALID_ARGUMENT);
+    CHECK(curust_context_copy_d2h_async(&ctx, &dev_f32, &pin_other, 4u, &ev) ==
+          CURUST_STATUS_INVALID_ARGUMENT);
+
+    // Dtype / element size mismatch.
+    CHECK(curust_stream_copy_h2d_async(&stream, &pin_f32, &dev_f64, 4u, &ev) ==
+          CURUST_STATUS_INVALID_ARGUMENT);
+    CHECK(curust_stream_copy_d2h_async(&stream, &dev_f64, &pin_f32, 4u, &ev) ==
+          CURUST_STATUS_INVALID_ARGUMENT);
+    CHECK(curust_context_copy_h2d_async(&ctx, &pin_f32, &dev_f64, 4u, &ev) ==
+          CURUST_STATUS_INVALID_ARGUMENT);
+    CHECK(curust_context_copy_d2h_async(&ctx, &dev_f64, &pin_f32, 4u, &ev) ==
+          CURUST_STATUS_INVALID_ARGUMENT);
+
+    // Capacity overflow and byte-size multiplication overflow.
+    CHECK(curust_stream_copy_h2d_async(&stream, &pin_f32, &dev_f32, 17u, &ev) ==
+          CURUST_STATUS_INVALID_ARGUMENT);
+    CHECK(curust_stream_copy_d2h_async(&stream, &dev_f32, &pin_f32, 17u, &ev) ==
+          CURUST_STATUS_INVALID_ARGUMENT);
+    CHECK(curust_stream_copy_h2d_async(&stream, &pin_f32, &dev_f32, overflow_f32, &ev) ==
+          CURUST_STATUS_INVALID_ARGUMENT);
+    CHECK(curust_context_copy_h2d_async(&ctx, &pin_f32, &dev_f32, overflow_f32, &ev) ==
+          CURUST_STATUS_INVALID_ARGUMENT);
+    CHECK(curust_context_copy_d2h_async(&ctx, &dev_f32, &pin_f32, overflow_f32, &ev) ==
+          CURUST_STATUS_INVALID_ARGUMENT);
+}
+
 } // namespace
 
 int main() {
@@ -504,6 +596,7 @@ int main() {
     test_dtype_and_layout_validation();
     test_typed_buffers_pinned_streams_and_events();
     test_typed_and_strided_tensor_launches();
+    test_async_pinned_transfers();
 
     if (g_failures != 0) {
         std::fprintf(stderr, "curust_bridge_tests: %d failure(s)\n", g_failures);
