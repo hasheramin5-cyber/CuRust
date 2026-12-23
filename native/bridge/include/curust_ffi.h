@@ -215,6 +215,39 @@ CurustStatus curust_buffer_copy_to_host_bytes(
     const CurustTypeLayout* layout
 );
 
+/* Async pinned transfers (do NOT synchronize host; record completion on done_event) */
+CurustStatus curust_stream_copy_h2d_async(
+    CurustStream* stream,
+    const CurustPinnedBuffer* src,
+    CurustDeviceBuffer* dst,
+    size_t len_elements,
+    CurustEvent* done_event
+);
+
+CurustStatus curust_stream_copy_d2h_async(
+    CurustStream* stream,
+    const CurustDeviceBuffer* src,
+    CurustPinnedBuffer* dst,
+    size_t len_elements,
+    CurustEvent* done_event
+);
+
+CurustStatus curust_context_copy_h2d_async(
+    CurustContext* ctx,
+    const CurustPinnedBuffer* src,
+    CurustDeviceBuffer* dst,
+    size_t len_elements,
+    CurustEvent* done_event
+);
+
+CurustStatus curust_context_copy_d2h_async(
+    CurustContext* ctx,
+    const CurustDeviceBuffer* src,
+    CurustPinnedBuffer* dst,
+    size_t len_elements,
+    CurustEvent* done_event
+);
+
 /* Pinned host buffer lifecycle (zero-initialized on allocation) */
 CurustStatus curust_pinned_alloc(
     int32_t device_id,
