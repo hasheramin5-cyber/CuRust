@@ -817,6 +817,68 @@ CurustStatus curust_buffer_alloc(
     return curust_buffer_alloc_typed(ctx, len_elements, &f32_layout, out_buf);
 }
 
+CurustStatus curust_device_buffer_alloc(
+    int32_t device_id,
+    size_t len_elements,
+    const CurustTypeLayout* layout,
+    CurustDeviceBuffer** out_buf
+) {
+    if (!layout || !out_buf) {
+        return CURUST_STATUS_NULL_POINTER;
+    }
+    *out_buf = nullptr;
+
+    const CurustStatus layout_status = curust_validate_type_layout(layout);
+    if (layout_status != CURUST_STATUS_OK) {
+        return layout_status;
+    }
+
+    size_t bytes = 0;
+    if (!curust_internal_checked_mul_size(len_elements, layout->size, &bytes)) {
+        return CURUST_STATUS_INVALID_ARGUMENT;
+    }
+
+#if CURUST_HAS_CUDA
+    try {
+        const CurustStatus dev_status = validate_cuda_device(device_id);
+        if (dev_status != CURUST_STATUS_OK) {
+            return dev_status;
+        }
+        std::unique_ptr<CurustDeviceBuffer, decltype(&curust_buffer_free)> buf(
+            new (std::nothrow) CurustDeviceBuffer(),
+            &curust_buffer_free
+        );
+        if (!buf) {
+            return CURUST_STATUS_OUT_OF_MEMORY;
+        }
+        buf->len = len_elements;
+        buf->elem_size = layout->size;
+        buf->dtype = layout->dtype;
+        buf->device_id = device_id;
+
+        if (bytes > 0) {
+            cudaError_t err = cudaSetDevice(device_id);
+            if (err != cudaSuccess) {
+                return map_cuda_error(nullptr, err);
+            }
+            err = cudaMalloc(&buf->ptr, bytes);
+            if (err != cudaSuccess) {
+                buf->ptr = nullptr;
+                return map_cuda_error(nullptr, err);
+            }
+        }
+        *out_buf = buf.release();
+        return CURUST_STATUS_OK;
+    } catch (...) {
+        return CURUST_STATUS_INTERNAL_EXCEPTION;
+    }
+#else
+    (void)device_id;
+    (void)bytes;
+    return CURUST_STATUS_NO_CUDA_DEVICE;
+#endif
+}
+
 void curust_buffer_free(CurustDeviceBuffer* buf) {
     if (!buf) {
         return;
@@ -1337,6 +1399,11 @@ CurustStatus curust_stream_create(int32_t device_id, CurustStream** out_stream) 
         if (err != cudaSuccess) {
             return map_cuda_error(nullptr, err);
         }
+        cudaDeviceProp prop{};
+        err = cudaGetDeviceProperties(&prop, device_id);
+        if (err != cudaSuccess) {
+            return map_cuda_error(nullptr, err);
+        }
         std::unique_ptr<CurustStream, decltype(&curust_stream_destroy)> stream(
             new (std::nothrow) CurustStream(),
             &curust_stream_destroy
@@ -1345,6 +1412,8 @@ CurustStatus curust_stream_create(int32_t device_id, CurustStream** out_stream) 
             return CURUST_STATUS_OUT_OF_MEMORY;
         }
         stream->device_id = device_id;
+        stream->max_threads_per_block = prop.maxThreadsPerBlock;
+        stream->max_grid_dim_x = prop.maxGridSize[0];
         err = cudaStreamCreateWithFlags(&stream->stream, cudaStreamNonBlocking);
         if (err != cudaSuccess) {
             stream->stream = nullptr;
@@ -1388,6 +1457,7 @@ CurustStatus curust_stream_synchronize(CurustStream* stream) {
     if (!stream) {
         return CURUST_STATUS_NULL_POINTER;
     }
+    set_stream_error(stream, "");
 #if CURUST_HAS_CUDA
     try {
         cudaError_t err = cudaSetDevice(stream->device_id);
@@ -1408,6 +1478,7 @@ CurustStatus curust_stream_query(CurustStream* stream, int32_t* out_ready) {
     if (!stream || !out_ready) {
         return CURUST_STATUS_NULL_POINTER;
     }
+    set_stream_error(stream, "");
     *out_ready = 0;
 #if CURUST_HAS_CUDA
     try {
@@ -1437,6 +1508,7 @@ CurustStatus curust_stream_wait_event(CurustStream* stream, const CurustEvent* e
     if (!stream || !event) {
         return CURUST_STATUS_NULL_POINTER;
     }
+    set_stream_error(stream, "");
     if (stream->device_id != event->device_id) {
         set_stream_error(stream, "Event belongs to a different CUDA device than stream");
         return CURUST_STATUS_INVALID_ARGUMENT;
@@ -1462,6 +1534,399 @@ const char* curust_stream_last_error(const CurustStream* stream) {
         return "";
     }
     return stream->last_error.c_str();
+}
+
+void curust_stream_clear_error(CurustStream* stream) {
+    set_stream_error(stream, "");
+}
+
+CurustStatus curust_stream_copy_from_host_bytes(
+    CurustStream* stream,
+    CurustDeviceBuffer* dst,
+    const void* src_host,
+    size_t len_elements,
+    const CurustTypeLayout* layout
+) {
+    if (!stream || !dst || !layout) {
+        return CURUST_STATUS_NULL_POINTER;
+    }
+    set_stream_error(stream, "");
+    if (dst->device_id != stream->device_id) {
+        set_stream_error(stream, "Destination buffer belongs to a different CUDA device than stream");
+        return CURUST_STATUS_INVALID_ARGUMENT;
+    }
+    const CurustStatus layout_status = curust_validate_type_layout(layout);
+    if (layout_status != CURUST_STATUS_OK) {
+        set_stream_error(stream, "Invalid type layout for stream host-to-device copy");
+        return layout_status;
+    }
+    if (dst->dtype != layout->dtype || dst->elem_size != layout->size) {
+        set_stream_error(stream, "Device buffer dtype/size mismatch on stream host-to-device copy");
+        return CURUST_STATUS_INVALID_ARGUMENT;
+    }
+    size_t bytes = 0;
+    if (!curust_internal_checked_mul_size(len_elements, layout->size, &bytes)) {
+        set_stream_error(stream, "Stream host-to-device copy byte size overflow");
+        return CURUST_STATUS_INVALID_ARGUMENT;
+    }
+    if (len_elements > dst->len) {
+        set_stream_error(stream, "Stream host copy length exceeds device buffer capacity");
+        return CURUST_STATUS_INVALID_ARGUMENT;
+    }
+    if (len_elements == 0) {
+        return CURUST_STATUS_OK;
+    }
+    if (!src_host) {
+        return CURUST_STATUS_NULL_POINTER;
+    }
+
+#if CURUST_HAS_CUDA
+    try {
+        cudaError_t err = cudaSetDevice(stream->device_id);
+        if (err != cudaSuccess) {
+            return map_cuda_stream_error(stream, err);
+        }
+        err = cudaMemcpyAsync(dst->ptr, src_host, bytes, cudaMemcpyHostToDevice, stream->stream);
+        if (err != cudaSuccess) {
+            return map_cuda_stream_error(stream, err);
+        }
+        // Synchronize only this stream so borrowed host memory is safe on return.
+        err = cudaStreamSynchronize(stream->stream);
+        return map_cuda_stream_error(stream, err);
+    } catch (...) {
+        return CURUST_STATUS_INTERNAL_EXCEPTION;
+    }
+#else
+    (void)bytes;
+    return CURUST_STATUS_NO_CUDA_DEVICE;
+#endif
+}
+
+CurustStatus curust_stream_copy_to_host_bytes(
+    CurustStream* stream,
+    const CurustDeviceBuffer* src,
+    void* dst_host,
+    size_t len_elements,
+    const CurustTypeLayout* layout
+) {
+    if (!stream || !src || !layout) {
+        return CURUST_STATUS_NULL_POINTER;
+    }
+    set_stream_error(stream, "");
+    if (src->device_id != stream->device_id) {
+        set_stream_error(stream, "Source buffer belongs to a different CUDA device than stream");
+        return CURUST_STATUS_INVALID_ARGUMENT;
+    }
+    const CurustStatus layout_status = curust_validate_type_layout(layout);
+    if (layout_status != CURUST_STATUS_OK) {
+        set_stream_error(stream, "Invalid type layout for stream device-to-host copy");
+        return layout_status;
+    }
+    if (src->dtype != layout->dtype || src->elem_size != layout->size) {
+        set_stream_error(stream, "Device buffer dtype/size mismatch on stream device-to-host copy");
+        return CURUST_STATUS_INVALID_ARGUMENT;
+    }
+    size_t bytes = 0;
+    if (!curust_internal_checked_mul_size(len_elements, layout->size, &bytes)) {
+        set_stream_error(stream, "Stream device-to-host copy byte size overflow");
+        return CURUST_STATUS_INVALID_ARGUMENT;
+    }
+    if (len_elements > src->len) {
+        set_stream_error(stream, "Stream device copy length exceeds buffer capacity");
+        return CURUST_STATUS_INVALID_ARGUMENT;
+    }
+    if (len_elements == 0) {
+        return CURUST_STATUS_OK;
+    }
+    if (!dst_host) {
+        return CURUST_STATUS_NULL_POINTER;
+    }
+
+#if CURUST_HAS_CUDA
+    try {
+        cudaError_t err = cudaSetDevice(stream->device_id);
+        if (err != cudaSuccess) {
+            return map_cuda_stream_error(stream, err);
+        }
+        err = cudaMemcpyAsync(dst_host, src->ptr, bytes, cudaMemcpyDeviceToHost, stream->stream);
+        if (err != cudaSuccess) {
+            return map_cuda_stream_error(stream, err);
+        }
+        err = cudaStreamSynchronize(stream->stream);
+        return map_cuda_stream_error(stream, err);
+    } catch (...) {
+        return CURUST_STATUS_INTERNAL_EXCEPTION;
+    }
+#else
+    (void)bytes;
+    return CURUST_STATUS_NO_CUDA_DEVICE;
+#endif
+}
+
+CurustStatus curust_stream_launch_axpy_typed(
+    CurustStream* stream,
+    CurustScalar alpha,
+    const CurustDeviceBuffer* x,
+    CurustDeviceBuffer* y,
+    size_t len_elements,
+    CurustLaunchConfig config
+) {
+    if (!stream || !x || !y) {
+        return CURUST_STATUS_NULL_POINTER;
+    }
+    set_stream_error(stream, "");
+    if (x->device_id != stream->device_id || y->device_id != stream->device_id) {
+        set_stream_error(stream, "Stream AXPY buffer belongs to a different CUDA device");
+        return CURUST_STATUS_INVALID_ARGUMENT;
+    }
+    const CurustStatus dt_status = curust_validate_kernel_dtype(alpha.dtype);
+    if (dt_status != CURUST_STATUS_OK) {
+        set_stream_error(stream, "Unsupported or invalid scalar dtype for stream AXPY");
+        return dt_status;
+    }
+    if (x->dtype != alpha.dtype || y->dtype != alpha.dtype ||
+        x->elem_size != curust_dtype_size(alpha.dtype) ||
+        y->elem_size != curust_dtype_size(alpha.dtype)) {
+        set_stream_error(stream, "Stream AXPY dtype mismatch across scalar and buffers");
+        return CURUST_STATUS_INVALID_ARGUMENT;
+    }
+    if (len_elements > x->len || len_elements > y->len) {
+        set_stream_error(stream, "Stream AXPY element count exceeds buffer capacity");
+        return CURUST_STATUS_INVALID_ARGUMENT;
+    }
+    const char* geom_err = nullptr;
+    if (!curust_internal_validate_launch_geometry(
+            config,
+            stream->max_threads_per_block,
+            stream->max_grid_dim_x,
+            &geom_err
+        )) {
+        set_stream_error(stream, geom_err);
+        return CURUST_STATUS_INVALID_ARGUMENT;
+    }
+    if (len_elements == 0) {
+        return CURUST_STATUS_OK;
+    }
+
+#if CURUST_HAS_CUDA
+    try {
+        cudaError_t err = cudaSetDevice(stream->device_id);
+        if (err != cudaSuccess) {
+            return map_cuda_stream_error(stream, err);
+        }
+        switch (alpha.dtype) {
+            case CURUST_DTYPE_F32:
+                err = curust_cuda_launch_axpy_t<float>(
+                    decode_scalar<float>(alpha.bits),
+                    static_cast<const float*>(x->ptr),
+                    static_cast<float*>(y->ptr),
+                    len_elements, config.block_size, config.grid_size, stream->stream);
+                break;
+            case CURUST_DTYPE_F64:
+                err = curust_cuda_launch_axpy_t<double>(
+                    decode_scalar<double>(alpha.bits),
+                    static_cast<const double*>(x->ptr),
+                    static_cast<double*>(y->ptr),
+                    len_elements, config.block_size, config.grid_size, stream->stream);
+                break;
+            case CURUST_DTYPE_I32:
+                err = curust_cuda_launch_axpy_t<int32_t>(
+                    decode_scalar<int32_t>(alpha.bits),
+                    static_cast<const int32_t*>(x->ptr),
+                    static_cast<int32_t*>(y->ptr),
+                    len_elements, config.block_size, config.grid_size, stream->stream);
+                break;
+            case CURUST_DTYPE_I64:
+                err = curust_cuda_launch_axpy_t<int64_t>(
+                    decode_scalar<int64_t>(alpha.bits),
+                    static_cast<const int64_t*>(x->ptr),
+                    static_cast<int64_t*>(y->ptr),
+                    len_elements, config.block_size, config.grid_size, stream->stream);
+                break;
+            default:
+                return CURUST_STATUS_UNSUPPORTED;
+        }
+        if (err != cudaSuccess) {
+            set_stream_error(stream, cudaGetErrorString(err));
+            return CURUST_STATUS_KERNEL_LAUNCH_ERROR;
+        }
+        return CURUST_STATUS_OK;
+    } catch (...) {
+        return CURUST_STATUS_INTERNAL_EXCEPTION;
+    }
+#else
+    return CURUST_STATUS_NO_CUDA_DEVICE;
+#endif
+}
+
+CurustStatus curust_stream_launch_vector_add_typed(
+    CurustStream* stream,
+    const CurustDeviceBuffer* a,
+    const CurustDeviceBuffer* b,
+    CurustDeviceBuffer* out,
+    size_t len_elements,
+    CurustLaunchConfig config
+) {
+    if (!stream || !a || !b || !out) {
+        return CURUST_STATUS_NULL_POINTER;
+    }
+    set_stream_error(stream, "");
+    if (a->device_id != stream->device_id || b->device_id != stream->device_id ||
+        out->device_id != stream->device_id) {
+        set_stream_error(stream, "Stream vector_add buffer belongs to a different CUDA device");
+        return CURUST_STATUS_INVALID_ARGUMENT;
+    }
+    const CurustStatus dt_status = curust_validate_kernel_dtype(a->dtype);
+    if (dt_status != CURUST_STATUS_OK) {
+        set_stream_error(stream, "Unsupported or invalid dtype for stream vector_add");
+        return dt_status;
+    }
+    if (b->dtype != a->dtype || out->dtype != a->dtype ||
+        a->elem_size != curust_dtype_size(a->dtype) ||
+        b->elem_size != curust_dtype_size(a->dtype) ||
+        out->elem_size != curust_dtype_size(a->dtype)) {
+        set_stream_error(stream, "Stream vector_add dtype mismatch across buffers");
+        return CURUST_STATUS_INVALID_ARGUMENT;
+    }
+    if (len_elements > a->len || len_elements > b->len || len_elements > out->len) {
+        set_stream_error(stream, "Stream vector_add element count exceeds buffer capacity");
+        return CURUST_STATUS_INVALID_ARGUMENT;
+    }
+    const char* geom_err = nullptr;
+    if (!curust_internal_validate_launch_geometry(
+            config,
+            stream->max_threads_per_block,
+            stream->max_grid_dim_x,
+            &geom_err
+        )) {
+        set_stream_error(stream, geom_err);
+        return CURUST_STATUS_INVALID_ARGUMENT;
+    }
+    if (len_elements == 0) {
+        return CURUST_STATUS_OK;
+    }
+
+#if CURUST_HAS_CUDA
+    try {
+        cudaError_t err = cudaSetDevice(stream->device_id);
+        if (err != cudaSuccess) {
+            return map_cuda_stream_error(stream, err);
+        }
+        switch (a->dtype) {
+            case CURUST_DTYPE_F32:
+                err = curust_cuda_launch_vector_add_t<float>(
+                    static_cast<const float*>(a->ptr),
+                    static_cast<const float*>(b->ptr),
+                    static_cast<float*>(out->ptr),
+                    len_elements, config.block_size, config.grid_size, stream->stream);
+                break;
+            case CURUST_DTYPE_F64:
+                err = curust_cuda_launch_vector_add_t<double>(
+                    static_cast<const double*>(a->ptr),
+                    static_cast<const double*>(b->ptr),
+                    static_cast<double*>(out->ptr),
+                    len_elements, config.block_size, config.grid_size, stream->stream);
+                break;
+            case CURUST_DTYPE_I32:
+                err = curust_cuda_launch_vector_add_t<int32_t>(
+                    static_cast<const int32_t*>(a->ptr),
+                    static_cast<const int32_t*>(b->ptr),
+                    static_cast<int32_t*>(out->ptr),
+                    len_elements, config.block_size, config.grid_size, stream->stream);
+                break;
+            case CURUST_DTYPE_I64:
+                err = curust_cuda_launch_vector_add_t<int64_t>(
+                    static_cast<const int64_t*>(a->ptr),
+                    static_cast<const int64_t*>(b->ptr),
+                    static_cast<int64_t*>(out->ptr),
+                    len_elements, config.block_size, config.grid_size, stream->stream);
+                break;
+            default:
+                return CURUST_STATUS_UNSUPPORTED;
+        }
+        if (err != cudaSuccess) {
+            set_stream_error(stream, cudaGetErrorString(err));
+            return CURUST_STATUS_KERNEL_LAUNCH_ERROR;
+        }
+        return CURUST_STATUS_OK;
+    } catch (...) {
+        return CURUST_STATUS_INTERNAL_EXCEPTION;
+    }
+#else
+    return CURUST_STATUS_NO_CUDA_DEVICE;
+#endif
+}
+
+CurustStatus curust_stream_launch_tensor_axpy(
+    CurustStream* stream,
+    CurustScalar alpha,
+    const CurustDeviceBuffer* x,
+    const CurustStridedTensorDesc* x_desc,
+    CurustDeviceBuffer* y,
+    const CurustStridedTensorDesc* y_desc,
+    CurustLaunchConfig config
+) {
+    if (!stream || !x || !x_desc || !y || !y_desc) {
+        return CURUST_STATUS_NULL_POINTER;
+    }
+    set_stream_error(stream, "");
+    if (x->device_id != stream->device_id || y->device_id != stream->device_id) {
+        set_stream_error(stream, "Stream tensor AXPY buffer belongs to a different CUDA device");
+        return CURUST_STATUS_INVALID_ARGUMENT;
+    }
+    CurustContext tmp_ctx{};
+    tmp_ctx.device_id = stream->device_id;
+    tmp_ctx.max_threads_per_block = stream->max_threads_per_block;
+    tmp_ctx.max_grid_dim_x = stream->max_grid_dim_x;
+#if CURUST_HAS_CUDA
+    tmp_ctx.stream = stream->stream;
+#endif
+    const CurustStatus st = curust_launch_tensor_axpy(&tmp_ctx, alpha, x, x_desc, y, y_desc, config);
+    if (st != CURUST_STATUS_OK && !tmp_ctx.last_error.empty()) {
+        set_stream_error(stream, tmp_ctx.last_error.c_str());
+    }
+    // Clear tmp_ctx.stream so destructor never touches caller-owned stream.
+#if CURUST_HAS_CUDA
+    tmp_ctx.stream = nullptr;
+#endif
+    return st;
+}
+
+CurustStatus curust_stream_launch_tensor_add(
+    CurustStream* stream,
+    const CurustDeviceBuffer* a,
+    const CurustStridedTensorDesc* a_desc,
+    const CurustDeviceBuffer* b,
+    const CurustStridedTensorDesc* b_desc,
+    CurustDeviceBuffer* out,
+    const CurustStridedTensorDesc* out_desc,
+    CurustLaunchConfig config
+) {
+    if (!stream || !a || !a_desc || !b || !b_desc || !out || !out_desc) {
+        return CURUST_STATUS_NULL_POINTER;
+    }
+    set_stream_error(stream, "");
+    if (a->device_id != stream->device_id || b->device_id != stream->device_id ||
+        out->device_id != stream->device_id) {
+        set_stream_error(stream, "Stream tensor add buffer belongs to a different CUDA device");
+        return CURUST_STATUS_INVALID_ARGUMENT;
+    }
+    CurustContext tmp_ctx{};
+    tmp_ctx.device_id = stream->device_id;
+    tmp_ctx.max_threads_per_block = stream->max_threads_per_block;
+    tmp_ctx.max_grid_dim_x = stream->max_grid_dim_x;
+#if CURUST_HAS_CUDA
+    tmp_ctx.stream = stream->stream;
+#endif
+    const CurustStatus st =
+        curust_launch_tensor_add(&tmp_ctx, a, a_desc, b, b_desc, out, out_desc, config);
+    if (st != CURUST_STATUS_OK && !tmp_ctx.last_error.empty()) {
+        set_stream_error(stream, tmp_ctx.last_error.c_str());
+    }
+#if CURUST_HAS_CUDA
+    tmp_ctx.stream = nullptr;
+#endif
+    return st;
 }
 
 CurustStatus curust_event_create(

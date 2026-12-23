@@ -174,6 +174,12 @@ CurustStatus curust_buffer_alloc_typed(
     const CurustTypeLayout* layout,
     CurustDeviceBuffer** out_buf
 );
+CurustStatus curust_device_buffer_alloc(
+    int32_t device_id,
+    size_t len_elements,
+    const CurustTypeLayout* layout,
+    CurustDeviceBuffer** out_buf
+);
 void curust_buffer_free(CurustDeviceBuffer* buf);
 size_t curust_buffer_len(const CurustDeviceBuffer* buf);
 size_t curust_buffer_elem_size(const CurustDeviceBuffer* buf);
@@ -271,6 +277,63 @@ CurustStatus curust_stream_synchronize(CurustStream* stream);
 CurustStatus curust_stream_query(CurustStream* stream, int32_t* out_ready);
 CurustStatus curust_stream_wait_event(CurustStream* stream, const CurustEvent* event);
 const char* curust_stream_last_error(const CurustStream* stream);
+void curust_stream_clear_error(CurustStream* stream);
+
+/* Stream-scoped copies and kernel launches (per-stream error reporting, no device-wide sync) */
+CurustStatus curust_stream_copy_from_host_bytes(
+    CurustStream* stream,
+    CurustDeviceBuffer* dst,
+    const void* src_host,
+    size_t len_elements,
+    const CurustTypeLayout* layout
+);
+
+CurustStatus curust_stream_copy_to_host_bytes(
+    CurustStream* stream,
+    const CurustDeviceBuffer* src,
+    void* dst_host,
+    size_t len_elements,
+    const CurustTypeLayout* layout
+);
+
+CurustStatus curust_stream_launch_axpy_typed(
+    CurustStream* stream,
+    CurustScalar alpha,
+    const CurustDeviceBuffer* x,
+    CurustDeviceBuffer* y,
+    size_t len_elements,
+    CurustLaunchConfig config
+);
+
+CurustStatus curust_stream_launch_vector_add_typed(
+    CurustStream* stream,
+    const CurustDeviceBuffer* a,
+    const CurustDeviceBuffer* b,
+    CurustDeviceBuffer* out,
+    size_t len_elements,
+    CurustLaunchConfig config
+);
+
+CurustStatus curust_stream_launch_tensor_axpy(
+    CurustStream* stream,
+    CurustScalar alpha,
+    const CurustDeviceBuffer* x,
+    const CurustStridedTensorDesc* x_desc,
+    CurustDeviceBuffer* y,
+    const CurustStridedTensorDesc* y_desc,
+    CurustLaunchConfig config
+);
+
+CurustStatus curust_stream_launch_tensor_add(
+    CurustStream* stream,
+    const CurustDeviceBuffer* a,
+    const CurustStridedTensorDesc* a_desc,
+    const CurustDeviceBuffer* b,
+    const CurustStridedTensorDesc* b_desc,
+    CurustDeviceBuffer* out,
+    const CurustStridedTensorDesc* out_desc,
+    CurustLaunchConfig config
+);
 
 /* CUDA event lifecycle */
 CurustStatus curust_event_create(
