@@ -1,11 +1,14 @@
 #![allow(dead_code)]
 
+#[cfg(curust_has_native_bridge)]
+use std::ffi::c_void;
 use std::ffi::CStr;
 use std::os::raw::c_char;
 
 use curust_core::{CuRustError, CurustRawDType, FieldLayout};
 
-pub const CURUST_ABI_VERSION: u32 = 1;
+/// ABI version matching `CURUST_ABI_VERSION` in `native/bridge/include/curust_ffi.h`.
+pub const CURUST_ABI_VERSION: u32 = 2;
 
 /// ABI-aligned layout descriptor for a custom struct field.
 pub type CurustFieldLayout = FieldLayout;
@@ -60,6 +63,7 @@ impl TryFrom<CurustRawStatus> for CurustStatus {
     }
 }
 
+/// Fixed-layout device capability descriptor (288 bytes, align 8, zero padding).
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
 pub struct CurustDeviceInfo {
@@ -68,6 +72,7 @@ pub struct CurustDeviceInfo {
     pub compute_minor: i32,
     pub multi_processor_count: i32,
     pub max_threads_per_block: i32,
+    pub max_grid_dim_x: i32,
     pub total_global_mem_bytes: u64,
     pub name: [c_char; 256],
 }
@@ -80,6 +85,7 @@ impl Default for CurustDeviceInfo {
             compute_minor: 0,
             multi_processor_count: 0,
             max_threads_per_block: 0,
+            max_grid_dim_x: 0,
             total_global_mem_bytes: 0,
             name: [0; 256],
         }
@@ -110,6 +116,21 @@ pub struct CurustContext {
 
 #[repr(C)]
 pub struct CurustDeviceBuffer {
+    _private: [u8; 0],
+}
+
+#[repr(C)]
+pub struct CurustPinnedBuffer {
+    _private: [u8; 0],
+}
+
+#[repr(C)]
+pub struct CurustStream {
+    _private: [u8; 0],
+}
+
+#[repr(C)]
+pub struct CurustEvent {
     _private: [u8; 0],
 }
 
@@ -200,8 +221,16 @@ extern "C" {
         len_elements: usize,
         out_buf: *mut *mut CurustDeviceBuffer,
     ) -> CurustRawStatus;
+    pub fn curust_buffer_alloc_typed(
+        ctx: *mut CurustContext,
+        len_elements: usize,
+        layout: *const CurustTypeLayout,
+        out_buf: *mut *mut CurustDeviceBuffer,
+    ) -> CurustRawStatus;
     pub fn curust_buffer_free(buf: *mut CurustDeviceBuffer);
     pub fn curust_buffer_len(buf: *const CurustDeviceBuffer) -> usize;
+    pub fn curust_buffer_elem_size(buf: *const CurustDeviceBuffer) -> usize;
+    pub fn curust_buffer_dtype(buf: *const CurustDeviceBuffer) -> CurustRawDType;
     pub fn curust_buffer_device_id(buf: *const CurustDeviceBuffer) -> i32;
 
     pub fn curust_buffer_copy_from_host(
@@ -216,6 +245,70 @@ extern "C" {
         src: *const CurustDeviceBuffer,
         dst_host: *mut f32,
         len_elements: usize,
+    ) -> CurustRawStatus;
+
+    pub fn curust_buffer_copy_from_host_bytes(
+        ctx: *mut CurustContext,
+        dst: *mut CurustDeviceBuffer,
+        src_host: *const c_void,
+        len_elements: usize,
+        layout: *const CurustTypeLayout,
+    ) -> CurustRawStatus;
+
+    pub fn curust_buffer_copy_to_host_bytes(
+        ctx: *mut CurustContext,
+        src: *const CurustDeviceBuffer,
+        dst_host: *mut c_void,
+        len_elements: usize,
+        layout: *const CurustTypeLayout,
+    ) -> CurustRawStatus;
+
+    pub fn curust_pinned_alloc(
+        device_id: i32,
+        len_elements: usize,
+        layout: *const CurustTypeLayout,
+        out_buf: *mut *mut CurustPinnedBuffer,
+    ) -> CurustRawStatus;
+    pub fn curust_pinned_free(buf: *mut CurustPinnedBuffer);
+    pub fn curust_pinned_len(buf: *const CurustPinnedBuffer) -> usize;
+    pub fn curust_pinned_elem_size(buf: *const CurustPinnedBuffer) -> usize;
+    pub fn curust_pinned_dtype(buf: *const CurustPinnedBuffer) -> CurustRawDType;
+    pub fn curust_pinned_device_id(buf: *const CurustPinnedBuffer) -> i32;
+    pub fn curust_pinned_data(buf: *mut CurustPinnedBuffer) -> *mut c_void;
+    pub fn curust_pinned_data_const(buf: *const CurustPinnedBuffer) -> *const c_void;
+
+    pub fn curust_stream_create(
+        device_id: i32,
+        out_stream: *mut *mut CurustStream,
+    ) -> CurustRawStatus;
+    pub fn curust_stream_destroy(stream: *mut CurustStream);
+    pub fn curust_stream_device_id(stream: *const CurustStream) -> i32;
+    pub fn curust_stream_synchronize(stream: *mut CurustStream) -> CurustRawStatus;
+    pub fn curust_stream_query(stream: *mut CurustStream, out_ready: *mut i32) -> CurustRawStatus;
+    pub fn curust_stream_wait_event(
+        stream: *mut CurustStream,
+        event: *const CurustEvent,
+    ) -> CurustRawStatus;
+    pub fn curust_stream_last_error(stream: *const CurustStream) -> *const c_char;
+
+    pub fn curust_event_create(
+        device_id: i32,
+        enable_timing: i32,
+        out_event: *mut *mut CurustEvent,
+    ) -> CurustRawStatus;
+    pub fn curust_event_destroy(event: *mut CurustEvent);
+    pub fn curust_event_device_id(event: *const CurustEvent) -> i32;
+    pub fn curust_event_timing_enabled(event: *const CurustEvent) -> i32;
+    pub fn curust_event_record(
+        event: *mut CurustEvent,
+        stream: *mut CurustStream,
+    ) -> CurustRawStatus;
+    pub fn curust_event_synchronize(event: *mut CurustEvent) -> CurustRawStatus;
+    pub fn curust_event_query(event: *mut CurustEvent, out_ready: *mut i32) -> CurustRawStatus;
+    pub fn curust_event_elapsed_ms(
+        start: *const CurustEvent,
+        end: *const CurustEvent,
+        out_ms: *mut f32,
     ) -> CurustRawStatus;
 
     pub fn curust_launch_axpy(
@@ -264,10 +357,21 @@ mod tests {
 
     #[test]
     fn ffi_struct_layouts_are_stable() {
+        assert_eq!(CURUST_ABI_VERSION, 2);
         assert_eq!(size_of::<CurustStatus>(), size_of::<CurustRawStatus>());
         assert_eq!(size_of::<CurustLaunchConfig>(), 8);
         assert_eq!(align_of::<CurustLaunchConfig>(), 4);
-        assert!(size_of::<CurustDeviceInfo>() >= 280);
+
+        assert_eq!(size_of::<CurustDeviceInfo>(), 288);
+        assert_eq!(align_of::<CurustDeviceInfo>(), 8);
+        assert_eq!(offset_of!(CurustDeviceInfo, device_id), 0);
+        assert_eq!(offset_of!(CurustDeviceInfo, compute_major), 4);
+        assert_eq!(offset_of!(CurustDeviceInfo, compute_minor), 8);
+        assert_eq!(offset_of!(CurustDeviceInfo, multi_processor_count), 12);
+        assert_eq!(offset_of!(CurustDeviceInfo, max_threads_per_block), 16);
+        assert_eq!(offset_of!(CurustDeviceInfo, max_grid_dim_x), 20);
+        assert_eq!(offset_of!(CurustDeviceInfo, total_global_mem_bytes), 24);
+        assert_eq!(offset_of!(CurustDeviceInfo, name), 32);
 
         assert_eq!(size_of::<CurustFieldLayout>(), 16);
         assert_eq!(align_of::<CurustFieldLayout>(), 4);
