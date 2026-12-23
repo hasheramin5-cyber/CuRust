@@ -23,9 +23,35 @@ struct CurustContext {
 };
 
 struct CurustDeviceBuffer {
-    float* ptr = nullptr;
+    void* ptr = nullptr;
     size_t len = 0;
+    size_t elem_size = sizeof(float);
+    uint32_t dtype = CURUST_DTYPE_F32;
     int32_t device_id = 0;
+};
+
+struct CurustPinnedBuffer {
+    void* ptr = nullptr;
+    size_t len = 0;
+    size_t elem_size = 0;
+    uint32_t dtype = 0;
+    int32_t device_id = 0;
+};
+
+struct CurustStream {
+    int32_t device_id = 0;
+#if CURUST_HAS_CUDA
+    cudaStream_t stream = nullptr;
+#endif
+    std::string last_error;
+};
+
+struct CurustEvent {
+    int32_t device_id = 0;
+    bool timing_enabled = false;
+#if CURUST_HAS_CUDA
+    cudaEvent_t event = nullptr;
+#endif
 };
 
 inline bool curust_internal_checked_mul_size(size_t a, size_t b, size_t* out) noexcept {

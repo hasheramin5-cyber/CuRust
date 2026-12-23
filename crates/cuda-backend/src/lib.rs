@@ -2,28 +2,38 @@ pub mod ffi;
 
 #[cfg(curust_has_native_bridge)]
 use curust_core::{
-    checked_byte_size, validate_axpy_slices, validate_device_match, validate_launch_config,
-    validate_launch_config_for_device, validate_vector_add_slices, DeviceLaunchLimits,
-    MAX_GRID_SIZE_X,
+    checked_byte_size, dtype_of, validate_axpy_slices, validate_device_match,
+    validate_launch_config, validate_launch_config_for_device, validate_vector_add_slices,
+    DeviceLaunchLimits, MAX_GRID_SIZE_X,
 };
 use curust_core::{
-    validate_type_layout, BackendCapabilities, BackendKind, ComputeBackend, CuRustError,
-    LaunchConfig, Result, TypeLayout,
+    validate_type_layout, BackendCapabilities, BackendKind, ComputeBackend, CuRustError, DType,
+    DeviceCopy, LaunchConfig, Result, TypeLayout,
 };
 
 #[cfg(curust_has_native_bridge)]
 mod native_impl {
     use super::*;
     use ffi::{
-        curust_abi_version, curust_buffer_alloc, curust_buffer_copy_from_host,
-        curust_buffer_copy_to_host, curust_buffer_free, curust_buffer_len, curust_context_create,
-        curust_context_destroy, curust_context_last_error, curust_context_synchronize,
-        curust_get_device_count, curust_get_device_info, curust_launch_axpy,
-        curust_launch_vector_add, map_raw_status, CurustContext, CurustDeviceBuffer,
-        CurustDeviceInfo, CurustLaunchConfig, CurustRawStatus, CurustStatus, CURUST_ABI_VERSION,
+        curust_abi_version, curust_buffer_alloc, curust_buffer_alloc_typed,
+        curust_buffer_copy_from_host, curust_buffer_copy_from_host_bytes,
+        curust_buffer_copy_to_host, curust_buffer_copy_to_host_bytes, curust_buffer_free,
+        curust_buffer_len, curust_context_create, curust_context_destroy,
+        curust_context_last_error, curust_context_synchronize, curust_event_create,
+        curust_event_destroy, curust_event_elapsed_ms, curust_event_query, curust_event_record,
+        curust_event_synchronize, curust_get_device_count, curust_get_device_info,
+        curust_launch_axpy, curust_launch_vector_add, curust_pinned_alloc, curust_pinned_data,
+        curust_pinned_data_const, curust_pinned_free, curust_stream_create, curust_stream_destroy,
+        curust_stream_last_error, curust_stream_query, curust_stream_synchronize,
+        curust_stream_wait_event, map_raw_status, CurustContext, CurustDeviceBuffer,
+        CurustDeviceInfo, CurustEvent, CurustLaunchConfig, CurustPinnedBuffer, CurustRawStatus,
+        CurustStatus, CurustStream, CurustTypeLayout, CURUST_ABI_VERSION,
     };
-    use std::ffi::CStr;
+    use std::ffi::{c_void, CStr};
+    use std::marker::PhantomData;
+    use std::mem::{align_of, size_of};
     use std::ptr;
+    use std::slice;
     use std::sync::Mutex;
 
     fn context_error_detail(ctx: *mut CurustContext) -> Option<String> {
@@ -47,6 +57,27 @@ mod native_impl {
         }
     }
 
+    fn stream_error_detail(stream: *mut CurustStream) -> Option<String> {
+        if stream.is_null() {
+            return None;
+        }
+        // SAFETY: `stream` is a valid non-null CurustStream pointer; returned string is
+        // owned by `stream` and valid until the next mutating call on `stream`.
+        let ptr = unsafe { curust_stream_last_error(stream) };
+        if ptr.is_null() {
+            return None;
+        }
+        // SAFETY: C++ bridge guarantees NUL-terminated string.
+        let s = unsafe { CStr::from_ptr(ptr) }
+            .to_string_lossy()
+            .into_owned();
+        if s.is_empty() {
+            None
+        } else {
+            Some(s)
+        }
+    }
+
     fn check_status(ctx: *mut CurustContext, raw_status: CurustRawStatus) -> Result<()> {
         let detail = if raw_status == CurustStatus::Ok as CurustRawStatus {
             None
@@ -56,8 +87,16 @@ mod native_impl {
         map_raw_status(raw_status, detail)
     }
 
-    /// Validates a [`TypeLayout`] via the native C++ bridge.
-    pub fn validate_type_layout_ffi(layout: &TypeLayout) -> Result<()> {
+    fn check_stream_status(stream: *mut CurustStream, raw_status: CurustRawStatus) -> Result<()> {
+        let detail = if raw_status == CurustStatus::Ok as CurustRawStatus {
+            None
+        } else {
+            stream_error_detail(stream)
+        };
+        map_raw_status(raw_status, detail)
+    }
+
+    fn to_ffi_layout(layout: &TypeLayout) -> Result<CurustTypeLayout> {
         validate_type_layout(layout)?;
         let size = u32::try_from(layout.size).map_err(|_| {
             CuRustError::InvalidInput(format!("type size {} exceeds u32::MAX", layout.size))
@@ -71,7 +110,7 @@ mod native_impl {
                 layout.fields.len()
             ))
         })?;
-        let ffi_layout = ffi::CurustTypeLayout {
+        Ok(CurustTypeLayout {
             dtype: layout.dtype.as_raw(),
             size,
             align,
@@ -81,7 +120,40 @@ mod native_impl {
             } else {
                 layout.fields.as_ptr()
             },
-        };
+        })
+    }
+
+    fn verify_layout_matches_type<T: DeviceCopy>(layout: &TypeLayout) -> Result<()> {
+        validate_type_layout(layout)?;
+        let expected_dtype = dtype_of::<T>();
+        if layout.dtype != expected_dtype
+            || layout.size != size_of::<T>()
+            || layout.align != align_of::<T>()
+        {
+            return Err(CuRustError::InvalidInput(format!(
+                "layout mismatch for Rust type: expected (dtype={expected_dtype}, size={}, align={}), got (dtype={}, size={}, align={})",
+                size_of::<T>(),
+                align_of::<T>(),
+                layout.dtype,
+                layout.size,
+                layout.align
+            )));
+        }
+        Ok(())
+    }
+
+    fn raw_device_info(device_id: i32) -> Result<(usize, CurustDeviceInfo)> {
+        let count = device_count()?;
+        let mut info = CurustDeviceInfo::default();
+        // SAFETY: `info` is a valid stack-allocated `CurustDeviceInfo`.
+        let status = unsafe { curust_get_device_info(device_id, &mut info) };
+        check_status(ptr::null_mut(), status)?;
+        Ok((count, info))
+    }
+
+    /// Validates a [`TypeLayout`] via the native C++ bridge.
+    pub fn validate_type_layout_ffi(layout: &TypeLayout) -> Result<()> {
+        let ffi_layout = to_ffi_layout(layout)?;
         // SAFETY: `ffi_layout` and its borrowed `fields` slice remain valid for the duration
         // of the synchronous `curust_validate_type_layout` call.
         let status = unsafe { ffi::curust_validate_type_layout(&ffi_layout) };
@@ -89,11 +161,6 @@ mod native_impl {
     }
 
     /// Returns `true` if the native CUDA bridge is compiled and at least one CUDA device exists.
-    /// Validates a [`TypeLayout`] using core Rust rules when the native bridge is disabled.
-    pub fn validate_type_layout_ffi(layout: &TypeLayout) -> Result<()> {
-        validate_type_layout(layout)
-    }
-
     pub fn is_cuda_available() -> bool {
         device_count().map(|c| c > 0).unwrap_or(false)
     }
@@ -117,11 +184,7 @@ mod native_impl {
 
     /// Queries device capabilities for `device_id`.
     pub fn device_info(device_id: i32) -> Result<BackendCapabilities> {
-        let count = device_count()?;
-        let mut info = CurustDeviceInfo::default();
-        // SAFETY: `info` is a valid stack-allocated `CurustDeviceInfo`.
-        let status = unsafe { curust_get_device_info(device_id, &mut info) };
-        check_status(ptr::null_mut(), status)?;
+        let (count, info) = raw_device_info(device_id)?;
         Ok(BackendCapabilities {
             kind: BackendKind::Cuda,
             available: true,
@@ -178,9 +241,50 @@ mod native_impl {
             // SAFETY: `self.raw` is live and `raw_buf` is a valid out-pointer.
             let status = unsafe { curust_buffer_alloc(self.raw, len, &mut raw_buf) };
             check_status(self.raw, status)?;
+            if raw_buf.is_null() {
+                return Err(CuRustError::FfiError {
+                    code: -1,
+                    message: "curust_buffer_alloc returned null buffer".to_owned(),
+                });
+            }
             Ok(CudaDeviceBuffer {
                 raw: raw_buf,
                 device_id: self.device_id,
+            })
+        }
+
+        /// Allocates a typed device buffer of `len` elements of `T: DeviceCopy`.
+        pub fn alloc_typed<T: DeviceCopy>(&mut self, len: usize) -> Result<DeviceBuffer<T>> {
+            let layout = TypeLayout::for_type::<T>();
+            self.alloc_typed_with_layout(len, &layout)
+        }
+
+        /// Allocates a typed device buffer after verifying an explicit [`TypeLayout`] matches `T`.
+        pub fn alloc_typed_with_layout<T: DeviceCopy>(
+            &mut self,
+            len: usize,
+            layout: &TypeLayout,
+        ) -> Result<DeviceBuffer<T>> {
+            verify_layout_matches_type::<T>(layout)?;
+            let _ = checked_byte_size::<T>(len)?;
+            let ffi_layout = to_ffi_layout(layout)?;
+            let mut raw_buf: *mut CurustDeviceBuffer = ptr::null_mut();
+            // SAFETY: `self.raw`, `ffi_layout`, and `raw_buf` are valid for the duration of the call.
+            let status =
+                unsafe { curust_buffer_alloc_typed(self.raw, len, &ffi_layout, &mut raw_buf) };
+            check_status(self.raw, status)?;
+            if raw_buf.is_null() {
+                return Err(CuRustError::FfiError {
+                    code: -1,
+                    message: "curust_buffer_alloc_typed returned null buffer".to_owned(),
+                });
+            }
+            Ok(DeviceBuffer {
+                raw: raw_buf,
+                len,
+                device_id: self.device_id,
+                dtype: layout.dtype,
+                _marker: PhantomData,
             })
         }
 
@@ -219,6 +323,72 @@ mod native_impl {
                 curust_buffer_copy_to_host(self.raw, src.raw, dst.as_mut_ptr(), dst.len())
             };
             check_status(self.raw, status)
+        }
+
+        /// Copies a typed host slice into a typed device buffer, synchronizing before return.
+        pub fn copy_from_host_typed<T: DeviceCopy>(
+            &mut self,
+            dst: &mut DeviceBuffer<T>,
+            src: &[T],
+        ) -> Result<()> {
+            validate_device_match(self.device_id, dst.device_id(), "dst")?;
+            let _ = checked_byte_size::<T>(src.len())?;
+            if src.len() > dst.len() {
+                return Err(CuRustError::LengthMismatch {
+                    expected: dst.len(),
+                    actual: src.len(),
+                });
+            }
+            let layout = TypeLayout::for_type::<T>();
+            let ffi_layout = to_ffi_layout(&layout)?;
+            let src_ptr = src.as_ptr().cast::<c_void>();
+            // SAFETY: `self.raw`, `dst.raw`, `src_ptr`, and `ffi_layout` are valid; the bridge
+            // synchronizes the stream before returning so `src` is not accessed afterwards.
+            let status = unsafe {
+                curust_buffer_copy_from_host_bytes(
+                    self.raw,
+                    dst.raw,
+                    src_ptr,
+                    src.len(),
+                    &ffi_layout,
+                )
+            };
+            check_status(self.raw, status)
+        }
+
+        /// Copies a typed device buffer into a typed host slice, synchronizing before return.
+        pub fn copy_to_host_typed<T: DeviceCopy>(
+            &mut self,
+            src: &DeviceBuffer<T>,
+            dst: &mut [T],
+        ) -> Result<()> {
+            validate_device_match(self.device_id, src.device_id(), "src")?;
+            let _ = checked_byte_size::<T>(dst.len())?;
+            if dst.len() > src.len() {
+                return Err(CuRustError::LengthMismatch {
+                    expected: src.len(),
+                    actual: dst.len(),
+                });
+            }
+            let layout = TypeLayout::for_type::<T>();
+            let ffi_layout = to_ffi_layout(&layout)?;
+            let dst_ptr = dst.as_mut_ptr().cast::<c_void>();
+            // SAFETY: `self.raw`, `src.raw`, `dst_ptr`, and `ffi_layout` are valid; the bridge
+            // synchronizes the stream before returning so `dst` is completely written on return.
+            let status = unsafe {
+                curust_buffer_copy_to_host_bytes(self.raw, src.raw, dst_ptr, dst.len(), &ffi_layout)
+            };
+            check_status(self.raw, status)
+        }
+
+        /// Creates a non-blocking [`CudaStream`] on this context's device.
+        pub fn create_stream(&self) -> Result<CudaStream> {
+            CudaStream::new(self.device_id)
+        }
+
+        /// Creates a [`CudaEvent`] on this context's device.
+        pub fn create_event(&self, enable_timing: bool) -> Result<CudaEvent> {
+            CudaEvent::new(self.device_id, enable_timing)
         }
 
         /// Launches the CUDA AXPY kernel (`y = alpha * x + y`) on device buffers.
@@ -329,6 +499,324 @@ mod native_impl {
         }
     }
 
+    /// Owns a typed device buffer containing elements of `T: DeviceCopy`.
+    pub struct DeviceBuffer<T: DeviceCopy> {
+        raw: *mut CurustDeviceBuffer,
+        len: usize,
+        device_id: i32,
+        dtype: DType,
+        _marker: PhantomData<T>,
+    }
+
+    // SAFETY: Ownership of the device allocation is unique (`!Copy`, `!Clone`), `T: Send`,
+    // and the bridge binds `device_id` before freeing via `cudaFree`.
+    unsafe impl<T: DeviceCopy> Send for DeviceBuffer<T> {}
+
+    impl<T: DeviceCopy> DeviceBuffer<T> {
+        /// Returns the number of elements in the buffer.
+        pub fn len(&self) -> usize {
+            self.len
+        }
+
+        /// Returns `true` if the buffer contains zero elements.
+        pub fn is_empty(&self) -> bool {
+            self.len == 0
+        }
+
+        /// Returns the CUDA device ID owning this buffer.
+        pub fn device_id(&self) -> i32 {
+            self.device_id
+        }
+
+        /// Returns the [`DType`] tag of the stored elements.
+        pub fn dtype(&self) -> DType {
+            self.dtype
+        }
+
+        /// Returns the size in bytes of a single element `T`.
+        pub fn elem_size(&self) -> usize {
+            size_of::<T>()
+        }
+
+        /// Returns the total byte capacity of the buffer.
+        pub fn byte_len(&self) -> usize {
+            self.len * size_of::<T>()
+        }
+    }
+
+    impl<T: DeviceCopy> Drop for DeviceBuffer<T> {
+        fn drop(&mut self) {
+            if !self.raw.is_null() {
+                // SAFETY: `self.raw` was allocated by `curust_buffer_alloc_typed` and is freed once.
+                unsafe { curust_buffer_free(self.raw) };
+                self.raw = ptr::null_mut();
+            }
+        }
+    }
+
+    /// Owns a page-locked (pinned) host buffer allocated via `cudaHostAlloc`
+    /// and zero-initialized on allocation.
+    pub struct PinnedBuffer<T: DeviceCopy> {
+        raw: *mut CurustPinnedBuffer,
+        len: usize,
+        device_id: i32,
+        dtype: DType,
+        _marker: PhantomData<T>,
+    }
+
+    // SAFETY: The pinned host allocation has unique ownership (`!Copy`, `!Clone`), `T: Send`,
+    // and is released via `cudaFreeHost` on `Drop`.
+    unsafe impl<T: DeviceCopy> Send for PinnedBuffer<T> {}
+
+    impl<T: DeviceCopy> PinnedBuffer<T> {
+        /// Allocates a zero-initialized pinned buffer of `len` elements on device `0`.
+        pub fn new(len: usize) -> Result<Self> {
+            Self::new_on_device(0, len)
+        }
+
+        /// Allocates a zero-initialized pinned buffer of `len` elements on `device_id`.
+        pub fn new_on_device(device_id: i32, len: usize) -> Result<Self> {
+            let layout = TypeLayout::for_type::<T>();
+            Self::new_with_layout(device_id, len, &layout)
+        }
+
+        /// Allocates a zero-initialized pinned buffer after verifying `layout` matches `T`.
+        pub fn new_with_layout(device_id: i32, len: usize, layout: &TypeLayout) -> Result<Self> {
+            verify_layout_matches_type::<T>(layout)?;
+            let _ = checked_byte_size::<T>(len)?;
+            let ffi_layout = to_ffi_layout(layout)?;
+            let mut raw: *mut CurustPinnedBuffer = ptr::null_mut();
+            // SAFETY: `ffi_layout` and `raw` are valid for the duration of `curust_pinned_alloc`.
+            let status = unsafe { curust_pinned_alloc(device_id, len, &ffi_layout, &mut raw) };
+            check_status(ptr::null_mut(), status)?;
+            if raw.is_null() {
+                return Err(CuRustError::FfiError {
+                    code: -1,
+                    message: "curust_pinned_alloc returned null buffer".to_owned(),
+                });
+            }
+            Ok(Self {
+                raw,
+                len,
+                device_id,
+                dtype: layout.dtype,
+                _marker: PhantomData,
+            })
+        }
+
+        /// Returns the number of elements in the buffer.
+        pub fn len(&self) -> usize {
+            self.len
+        }
+
+        /// Returns `true` if the buffer contains zero elements.
+        pub fn is_empty(&self) -> bool {
+            self.len == 0
+        }
+
+        /// Returns the CUDA device ID associated with this pinned allocation.
+        pub fn device_id(&self) -> i32 {
+            self.device_id
+        }
+
+        /// Returns the [`DType`] tag of the stored elements.
+        pub fn dtype(&self) -> DType {
+            self.dtype
+        }
+
+        /// Borrows the pinned memory as an immutable slice.
+        pub fn as_slice(&self) -> &[T] {
+            if self.len == 0 {
+                return &[];
+            }
+            // SAFETY: `self.raw` is non-null, allocated with `cudaHostAlloc`, zero-initialized,
+            // and uniquely owned by `self`.
+            let ptr = unsafe { curust_pinned_data_const(self.raw) }.cast::<T>();
+            debug_assert!(!ptr.is_null());
+            // SAFETY: `ptr` is valid for `self.len` initialized elements of `T` (which is `Pod`).
+            unsafe { slice::from_raw_parts(ptr, self.len) }
+        }
+
+        /// Borrows the pinned memory as a mutable slice.
+        pub fn as_mut_slice(&mut self) -> &mut [T] {
+            if self.len == 0 {
+                return &mut [];
+            }
+            // SAFETY: `self.raw` is non-null, allocated with `cudaHostAlloc`, zero-initialized,
+            // and exclusively borrowed via `&mut self`.
+            let ptr = unsafe { curust_pinned_data(self.raw) }.cast::<T>();
+            debug_assert!(!ptr.is_null());
+            // SAFETY: `ptr` is valid for `self.len` initialized elements of `T` with exclusive access.
+            unsafe { slice::from_raw_parts_mut(ptr, self.len) }
+        }
+    }
+
+    impl<T: DeviceCopy> Drop for PinnedBuffer<T> {
+        fn drop(&mut self) {
+            if !self.raw.is_null() {
+                // SAFETY: `self.raw` was allocated by `curust_pinned_alloc` and is freed once.
+                unsafe { curust_pinned_free(self.raw) };
+                self.raw = ptr::null_mut();
+            }
+        }
+    }
+
+    /// Owns a non-blocking CUDA stream created with `cudaStreamNonBlocking`.
+    pub struct CudaStream {
+        raw: *mut CurustStream,
+        device_id: i32,
+    }
+
+    // SAFETY: Unique ownership (`!Copy`, `!Clone`); all bridge calls bind `device_id`.
+    unsafe impl Send for CudaStream {}
+
+    impl CudaStream {
+        /// Creates a new non-blocking stream on `device_id`.
+        pub fn new(device_id: i32) -> Result<Self> {
+            let mut raw: *mut CurustStream = ptr::null_mut();
+            // SAFETY: `raw` is a valid out-pointer.
+            let status = unsafe { curust_stream_create(device_id, &mut raw) };
+            check_status(ptr::null_mut(), status)?;
+            if raw.is_null() {
+                return Err(CuRustError::FfiError {
+                    code: -1,
+                    message: "curust_stream_create returned null stream".to_owned(),
+                });
+            }
+            Ok(Self { raw, device_id })
+        }
+
+        /// Returns the device ID bound to this stream.
+        pub fn device_id(&self) -> i32 {
+            self.device_id
+        }
+
+        /// Blocks until all work submitted to this stream completes.
+        pub fn synchronize(&mut self) -> Result<()> {
+            // SAFETY: `self.raw` is a valid live `CurustStream`.
+            let status = unsafe { curust_stream_synchronize(self.raw) };
+            check_stream_status(self.raw, status)
+        }
+
+        /// Returns `true` if all prior work on this stream has completed.
+        pub fn is_ready(&mut self) -> Result<bool> {
+            let mut ready: i32 = 0;
+            // SAFETY: `self.raw` is live and `ready` is a valid out-pointer.
+            let status = unsafe { curust_stream_query(self.raw, &mut ready) };
+            check_stream_status(self.raw, status)?;
+            Ok(ready != 0)
+        }
+
+        /// Orders subsequent work on this stream after `event`.
+        pub fn wait_event(&mut self, event: &CudaEvent) -> Result<()> {
+            validate_device_match(self.device_id, event.device_id(), "event")?;
+            // SAFETY: `self.raw` and `event.raw` are live handles on the same device.
+            let status = unsafe { curust_stream_wait_event(self.raw, event.raw) };
+            check_stream_status(self.raw, status)
+        }
+    }
+
+    impl Drop for CudaStream {
+        fn drop(&mut self) {
+            if !self.raw.is_null() {
+                // SAFETY: `self.raw` was created by `curust_stream_create` and is destroyed once.
+                unsafe { curust_stream_destroy(self.raw) };
+                self.raw = ptr::null_mut();
+            }
+        }
+    }
+
+    /// Owns a CUDA event for cross-stream ordering and optional timing.
+    pub struct CudaEvent {
+        raw: *mut CurustEvent,
+        device_id: i32,
+        timing_enabled: bool,
+    }
+
+    // SAFETY: Unique ownership (`!Copy`, `!Clone`); all bridge calls bind `device_id`.
+    unsafe impl Send for CudaEvent {}
+
+    impl CudaEvent {
+        /// Creates a CUDA event on `device_id`.
+        pub fn new(device_id: i32, enable_timing: bool) -> Result<Self> {
+            let mut raw: *mut CurustEvent = ptr::null_mut();
+            // SAFETY: `raw` is a valid out-pointer.
+            let status =
+                unsafe { curust_event_create(device_id, i32::from(enable_timing), &mut raw) };
+            check_status(ptr::null_mut(), status)?;
+            if raw.is_null() {
+                return Err(CuRustError::FfiError {
+                    code: -1,
+                    message: "curust_event_create returned null event".to_owned(),
+                });
+            }
+            Ok(Self {
+                raw,
+                device_id,
+                timing_enabled,
+            })
+        }
+
+        /// Returns the device ID bound to this event.
+        pub fn device_id(&self) -> i32 {
+            self.device_id
+        }
+
+        /// Returns `true` if event timing is enabled.
+        pub fn timing_enabled(&self) -> bool {
+            self.timing_enabled
+        }
+
+        /// Records this event after all prior work submitted to `stream`.
+        pub fn record(&mut self, stream: &mut CudaStream) -> Result<()> {
+            validate_device_match(self.device_id, stream.device_id(), "stream")?;
+            // SAFETY: `self.raw` and `stream.raw` are live handles on the same device.
+            let status = unsafe { curust_event_record(self.raw, stream.raw) };
+            check_stream_status(stream.raw, status)
+        }
+
+        /// Blocks until this event has completed.
+        pub fn synchronize(&mut self) -> Result<()> {
+            // SAFETY: `self.raw` is a live `CurustEvent`.
+            let status = unsafe { curust_event_synchronize(self.raw) };
+            check_status(ptr::null_mut(), status)
+        }
+
+        /// Returns `true` if this event has completed.
+        pub fn is_ready(&mut self) -> Result<bool> {
+            let mut ready: i32 = 0;
+            // SAFETY: `self.raw` is live and `ready` is a valid out-pointer.
+            let status = unsafe { curust_event_query(self.raw, &mut ready) };
+            check_status(ptr::null_mut(), status)?;
+            Ok(ready != 0)
+        }
+
+        /// Computes elapsed milliseconds between `self` (start) and `end`.
+        pub fn elapsed_ms(&self, end: &CudaEvent) -> Result<f32> {
+            validate_device_match(self.device_id, end.device_id(), "end")?;
+            if !self.timing_enabled || !end.timing_enabled {
+                return Err(CuRustError::InvalidInput(
+                    "elapsed_ms requires timing_enabled=true on both events".to_owned(),
+                ));
+            }
+            let mut ms: f32 = 0.0;
+            // SAFETY: `self.raw`, `end.raw`, and `ms` are valid.
+            let status = unsafe { curust_event_elapsed_ms(self.raw, end.raw, &mut ms) };
+            check_status(ptr::null_mut(), status)?;
+            Ok(ms)
+        }
+    }
+
+    impl Drop for CudaEvent {
+        fn drop(&mut self) {
+            if !self.raw.is_null() {
+                // SAFETY: `self.raw` was created by `curust_event_create` and is destroyed once.
+                unsafe { curust_event_destroy(self.raw) };
+                self.raw = ptr::null_mut();
+            }
+        }
+    }
+
     /// High-level CUDA backend implementing `ComputeBackend`.
     pub struct CudaBackend {
         ctx: Mutex<CudaContext>,
@@ -345,18 +833,33 @@ mod native_impl {
         /// Initializes the CUDA backend with an explicit `LaunchConfig`.
         pub fn with_launch_config(device_id: i32, launch_config: LaunchConfig) -> Result<Self> {
             validate_launch_config(launch_config)?;
-            let capabilities = device_info(device_id)?;
-            if let Some(max_threads) = capabilities.max_threads_per_block {
-                if max_threads > 0 {
-                    validate_launch_config_for_device(
-                        launch_config,
-                        DeviceLaunchLimits {
-                            max_threads_per_block: max_threads as u32,
-                            max_grid_size_x: MAX_GRID_SIZE_X,
-                        },
-                    )?;
-                }
+            let (count, info) = raw_device_info(device_id)?;
+            if info.max_threads_per_block > 0 && info.max_grid_dim_x > 0 {
+                validate_launch_config_for_device(
+                    launch_config,
+                    DeviceLaunchLimits {
+                        max_threads_per_block: info.max_threads_per_block as u32,
+                        max_grid_size_x: info.max_grid_dim_x as u32,
+                    },
+                )?;
+            } else if info.max_threads_per_block > 0 {
+                validate_launch_config_for_device(
+                    launch_config,
+                    DeviceLaunchLimits {
+                        max_threads_per_block: info.max_threads_per_block as u32,
+                        max_grid_size_x: MAX_GRID_SIZE_X,
+                    },
+                )?;
             }
+            let capabilities = BackendCapabilities {
+                kind: BackendKind::Cuda,
+                available: true,
+                device_name: info.name_string(),
+                device_count: count,
+                compute_capability: Some((info.compute_major, info.compute_minor)),
+                total_memory_bytes: Some(info.total_global_mem_bytes),
+                max_threads_per_block: Some(info.max_threads_per_block),
+            };
             let ctx = CudaContext::new(device_id)?;
             Ok(Self {
                 ctx: Mutex::new(ctx),
@@ -428,6 +931,8 @@ mod native_impl {
 #[cfg(not(curust_has_native_bridge))]
 mod stub_impl {
     use super::*;
+    use std::marker::PhantomData;
+    use std::mem::size_of;
 
     fn unavailable_err() -> CuRustError {
         CuRustError::BackendUnavailable {
@@ -472,6 +977,145 @@ mod stub_impl {
         }
     }
 
+    pub struct DeviceBuffer<T: DeviceCopy> {
+        len: usize,
+        device_id: i32,
+        dtype: DType,
+        _marker: PhantomData<T>,
+    }
+
+    impl<T: DeviceCopy> DeviceBuffer<T> {
+        pub fn len(&self) -> usize {
+            self.len
+        }
+
+        pub fn is_empty(&self) -> bool {
+            self.len == 0
+        }
+
+        pub fn device_id(&self) -> i32 {
+            self.device_id
+        }
+
+        pub fn dtype(&self) -> DType {
+            self.dtype
+        }
+
+        pub fn elem_size(&self) -> usize {
+            size_of::<T>()
+        }
+
+        pub fn byte_len(&self) -> usize {
+            self.len * size_of::<T>()
+        }
+    }
+
+    pub struct PinnedBuffer<T: DeviceCopy> {
+        len: usize,
+        device_id: i32,
+        dtype: DType,
+        _marker: PhantomData<T>,
+    }
+
+    impl<T: DeviceCopy> PinnedBuffer<T> {
+        pub fn new(_len: usize) -> Result<Self> {
+            Err(unavailable_err())
+        }
+
+        pub fn new_on_device(_device_id: i32, _len: usize) -> Result<Self> {
+            Err(unavailable_err())
+        }
+
+        pub fn new_with_layout(_device_id: i32, _len: usize, _layout: &TypeLayout) -> Result<Self> {
+            Err(unavailable_err())
+        }
+
+        pub fn len(&self) -> usize {
+            self.len
+        }
+
+        pub fn is_empty(&self) -> bool {
+            self.len == 0
+        }
+
+        pub fn device_id(&self) -> i32 {
+            self.device_id
+        }
+
+        pub fn dtype(&self) -> DType {
+            self.dtype
+        }
+
+        pub fn as_slice(&self) -> &[T] {
+            &[]
+        }
+
+        pub fn as_mut_slice(&mut self) -> &mut [T] {
+            &mut []
+        }
+    }
+
+    pub struct CudaStream {
+        device_id: i32,
+    }
+
+    impl CudaStream {
+        pub fn new(_device_id: i32) -> Result<Self> {
+            Err(unavailable_err())
+        }
+
+        pub fn device_id(&self) -> i32 {
+            self.device_id
+        }
+
+        pub fn synchronize(&mut self) -> Result<()> {
+            Err(unavailable_err())
+        }
+
+        pub fn is_ready(&mut self) -> Result<bool> {
+            Err(unavailable_err())
+        }
+
+        pub fn wait_event(&mut self, _event: &CudaEvent) -> Result<()> {
+            Err(unavailable_err())
+        }
+    }
+
+    pub struct CudaEvent {
+        device_id: i32,
+        timing_enabled: bool,
+    }
+
+    impl CudaEvent {
+        pub fn new(_device_id: i32, _enable_timing: bool) -> Result<Self> {
+            Err(unavailable_err())
+        }
+
+        pub fn device_id(&self) -> i32 {
+            self.device_id
+        }
+
+        pub fn timing_enabled(&self) -> bool {
+            self.timing_enabled
+        }
+
+        pub fn record(&mut self, _stream: &mut CudaStream) -> Result<()> {
+            Err(unavailable_err())
+        }
+
+        pub fn synchronize(&mut self) -> Result<()> {
+            Err(unavailable_err())
+        }
+
+        pub fn is_ready(&mut self) -> Result<bool> {
+            Err(unavailable_err())
+        }
+
+        pub fn elapsed_ms(&self, _end: &CudaEvent) -> Result<f32> {
+            Err(unavailable_err())
+        }
+    }
+
     pub struct CudaContext;
 
     impl CudaContext {
@@ -491,11 +1135,47 @@ mod stub_impl {
             Err(unavailable_err())
         }
 
+        pub fn alloc_typed<T: DeviceCopy>(&mut self, _len: usize) -> Result<DeviceBuffer<T>> {
+            Err(unavailable_err())
+        }
+
+        pub fn alloc_typed_with_layout<T: DeviceCopy>(
+            &mut self,
+            _len: usize,
+            _layout: &TypeLayout,
+        ) -> Result<DeviceBuffer<T>> {
+            Err(unavailable_err())
+        }
+
         pub fn copy_from_host(&mut self, _dst: &mut CudaDeviceBuffer, _src: &[f32]) -> Result<()> {
             Err(unavailable_err())
         }
 
         pub fn copy_to_host(&mut self, _src: &CudaDeviceBuffer, _dst: &mut [f32]) -> Result<()> {
+            Err(unavailable_err())
+        }
+
+        pub fn copy_from_host_typed<T: DeviceCopy>(
+            &mut self,
+            _dst: &mut DeviceBuffer<T>,
+            _src: &[T],
+        ) -> Result<()> {
+            Err(unavailable_err())
+        }
+
+        pub fn copy_to_host_typed<T: DeviceCopy>(
+            &mut self,
+            _src: &DeviceBuffer<T>,
+            _dst: &mut [T],
+        ) -> Result<()> {
+            Err(unavailable_err())
+        }
+
+        pub fn create_stream(&self) -> Result<CudaStream> {
+            Err(unavailable_err())
+        }
+
+        pub fn create_event(&self, _enable_timing: bool) -> Result<CudaEvent> {
             Err(unavailable_err())
         }
 
@@ -571,3 +1251,39 @@ pub use native_impl::*;
 
 #[cfg(not(curust_has_native_bridge))]
 pub use stub_impl::*;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn assert_send<T: Send>() {}
+
+    #[test]
+    fn raii_handles_are_send() {
+        assert_send::<CudaContext>();
+        assert_send::<CudaDeviceBuffer>();
+        assert_send::<DeviceBuffer<f32>>();
+        assert_send::<DeviceBuffer<i64>>();
+        assert_send::<PinnedBuffer<f32>>();
+        assert_send::<CudaStream>();
+        assert_send::<CudaEvent>();
+    }
+
+    #[test]
+    fn stub_mode_reports_backend_unavailable() {
+        if !is_cuda_available() {
+            assert!(matches!(
+                PinnedBuffer::<f32>::new(8),
+                Err(CuRustError::BackendUnavailable { .. })
+            ));
+            assert!(matches!(
+                CudaStream::new(0),
+                Err(CuRustError::BackendUnavailable { .. })
+            ));
+            assert!(matches!(
+                CudaEvent::new(0, true),
+                Err(CuRustError::BackendUnavailable { .. })
+            ));
+        }
+    }
+}

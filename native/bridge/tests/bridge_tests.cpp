@@ -106,6 +106,7 @@ void test_device_mismatch_rejected() {
 
 void test_status_messages_and_abi() {
     CHECK(curust_abi_version() == CURUST_ABI_VERSION);
+    CHECK(CURUST_ABI_VERSION == 2u);
     CHECK(std::strcmp(curust_status_message(CURUST_STATUS_OK), "Success") == 0);
     CHECK(std::strcmp(curust_status_message(static_cast<CurustStatus>(-1)),
                       "Unknown status code") == 0);
@@ -261,6 +262,118 @@ void test_dtype_and_layout_validation() {
           CURUST_STATUS_INVALID_ARGUMENT);
 }
 
+void test_typed_buffers_pinned_streams_and_events() {
+    CurustContext ctx{};
+    ctx.device_id = 0;
+
+    CurustTypeLayout f64_layout{CURUST_DTYPE_F64, 8u, 8u, 0u, nullptr};
+    CurustTypeLayout bad_layout{CURUST_DTYPE_F32, 8u, 4u, 0u, nullptr};
+    const size_t overflow_f64 = (std::numeric_limits<size_t>::max() / sizeof(double)) + 1;
+
+    // Typed buffer allocation guards.
+    CurustDeviceBuffer* out_dev = nullptr;
+    CHECK(curust_buffer_alloc_typed(nullptr, 4u, &f64_layout, &out_dev) ==
+          CURUST_STATUS_NULL_POINTER);
+    CHECK(curust_buffer_alloc_typed(&ctx, 4u, nullptr, &out_dev) == CURUST_STATUS_NULL_POINTER);
+    CHECK(curust_buffer_alloc_typed(&ctx, 4u, &f64_layout, nullptr) == CURUST_STATUS_NULL_POINTER);
+    CHECK(curust_buffer_alloc_typed(&ctx, 4u, &bad_layout, &out_dev) ==
+          CURUST_STATUS_INVALID_ARGUMENT);
+    CHECK(out_dev == nullptr);
+    CHECK(curust_buffer_alloc_typed(&ctx, overflow_f64, &f64_layout, &out_dev) ==
+          CURUST_STATUS_INVALID_ARGUMENT);
+    CHECK(out_dev == nullptr);
+
+    // Typed copy guards and legacy f32 rejection on non-f32 buffers.
+    CurustDeviceBuffer f64_buf{};
+    f64_buf.device_id = 0;
+    f64_buf.len = 4u;
+    f64_buf.elem_size = sizeof(double);
+    f64_buf.dtype = CURUST_DTYPE_F64;
+
+    CurustTypeLayout f32_layout{CURUST_DTYPE_F32, 4u, 4u, 0u, nullptr};
+    double host_d[4] = {1.0, 2.0, 3.0, 4.0};
+    CHECK(curust_buffer_elem_size(&f64_buf) == 8u);
+    CHECK(curust_buffer_dtype(&f64_buf) == CURUST_DTYPE_F64);
+    CHECK(curust_buffer_elem_size(nullptr) == 0u);
+    CHECK(curust_buffer_dtype(nullptr) == 0u);
+
+    CHECK(curust_buffer_copy_from_host_bytes(&ctx, &f64_buf, host_d, 4u, &f32_layout) ==
+          CURUST_STATUS_INVALID_ARGUMENT);
+    CHECK(curust_buffer_copy_to_host_bytes(&ctx, &f64_buf, host_d, 4u, &f32_layout) ==
+          CURUST_STATUS_INVALID_ARGUMENT);
+    CHECK(curust_buffer_copy_from_host_bytes(&ctx, &f64_buf, host_d, 5u, &f64_layout) ==
+          CURUST_STATUS_INVALID_ARGUMENT);
+    CHECK(curust_buffer_copy_to_host_bytes(&ctx, &f64_buf, host_d, 5u, &f64_layout) ==
+          CURUST_STATUS_INVALID_ARGUMENT);
+    CHECK(curust_buffer_copy_from_host_bytes(&ctx, &f64_buf, host_d, overflow_f64, &f64_layout) ==
+          CURUST_STATUS_INVALID_ARGUMENT);
+    CHECK(curust_buffer_copy_from_host(&ctx, &f64_buf, nullptr, 0u) ==
+          CURUST_STATUS_INVALID_ARGUMENT);
+    CHECK(curust_buffer_copy_to_host(&ctx, &f64_buf, nullptr, 0u) ==
+          CURUST_STATUS_INVALID_ARGUMENT);
+    CHECK(curust_launch_axpy(&ctx, 1.0f, &f64_buf, &f64_buf, CurustLaunchConfig{256, 0}) ==
+          CURUST_STATUS_INVALID_ARGUMENT);
+    CHECK(curust_launch_vector_add(&ctx, &f64_buf, &f64_buf, &f64_buf,
+                                   CurustLaunchConfig{256, 0}) == CURUST_STATUS_INVALID_ARGUMENT);
+
+    // Pinned buffer guards and safe free(nullptr).
+    CurustPinnedBuffer* out_pin = nullptr;
+    CHECK(curust_pinned_alloc(0, 4u, nullptr, &out_pin) == CURUST_STATUS_NULL_POINTER);
+    CHECK(curust_pinned_alloc(0, 4u, &f64_layout, nullptr) == CURUST_STATUS_NULL_POINTER);
+    CHECK(curust_pinned_alloc(0, 4u, &bad_layout, &out_pin) == CURUST_STATUS_INVALID_ARGUMENT);
+    CHECK(curust_pinned_alloc(0, overflow_f64, &f64_layout, &out_pin) ==
+          CURUST_STATUS_INVALID_ARGUMENT);
+    CHECK(curust_pinned_len(nullptr) == 0u);
+    CHECK(curust_pinned_elem_size(nullptr) == 0u);
+    CHECK(curust_pinned_dtype(nullptr) == 0u);
+    CHECK(curust_pinned_device_id(nullptr) == -1);
+    CHECK(curust_pinned_data(nullptr) == nullptr);
+    CHECK(curust_pinned_data_const(nullptr) == nullptr);
+    curust_pinned_free(nullptr);
+
+    // Stream and event guards, device mismatches, and timing flag enforcement.
+    CHECK(curust_stream_create(0, nullptr) == CURUST_STATUS_NULL_POINTER);
+    CHECK(curust_stream_device_id(nullptr) == -1);
+    CHECK(curust_stream_synchronize(nullptr) == CURUST_STATUS_NULL_POINTER);
+    CHECK(std::strcmp(curust_stream_last_error(nullptr), "") == 0);
+    int32_t ready = -1;
+    CHECK(curust_stream_query(nullptr, &ready) == CURUST_STATUS_NULL_POINTER);
+    curust_stream_destroy(nullptr);
+
+    CHECK(curust_event_create(0, 1, nullptr) == CURUST_STATUS_NULL_POINTER);
+    CHECK(curust_event_device_id(nullptr) == -1);
+    CHECK(curust_event_timing_enabled(nullptr) == 0);
+    CHECK(curust_event_synchronize(nullptr) == CURUST_STATUS_NULL_POINTER);
+    CHECK(curust_event_query(nullptr, &ready) == CURUST_STATUS_NULL_POINTER);
+    curust_event_destroy(nullptr);
+
+    CurustStream s0{};
+    s0.device_id = 0;
+    CurustEvent e1{};
+    e1.device_id = 1;
+    e1.timing_enabled = true;
+    CurustEvent e0_timed{};
+    e0_timed.device_id = 0;
+    e0_timed.timing_enabled = true;
+    CurustEvent e0_notiming{};
+    e0_notiming.device_id = 0;
+    e0_notiming.timing_enabled = false;
+
+    CHECK(curust_stream_wait_event(&s0, &e1) == CURUST_STATUS_INVALID_ARGUMENT);
+    CHECK(std::strlen(curust_stream_last_error(&s0)) > 0);
+    s0.last_error.clear();
+    CHECK(curust_event_record(&e1, &s0) == CURUST_STATUS_INVALID_ARGUMENT);
+    CHECK(std::strlen(curust_stream_last_error(&s0)) > 0);
+    CHECK(curust_stream_query(&s0, nullptr) == CURUST_STATUS_NULL_POINTER);
+    CHECK(curust_event_query(&e0_timed, nullptr) == CURUST_STATUS_NULL_POINTER);
+
+    float ms = -1.0f;
+    CHECK(curust_event_elapsed_ms(&e0_timed, &e1, &ms) == CURUST_STATUS_INVALID_ARGUMENT);
+    CHECK(curust_event_elapsed_ms(&e0_notiming, &e0_timed, &ms) == CURUST_STATUS_INVALID_ARGUMENT);
+    CHECK(curust_event_elapsed_ms(&e0_timed, &e0_notiming, &ms) == CURUST_STATUS_INVALID_ARGUMENT);
+    CHECK(curust_event_elapsed_ms(&e0_timed, &e0_timed, nullptr) == CURUST_STATUS_NULL_POINTER);
+}
+
 } // namespace
 
 int main() {
@@ -270,6 +383,7 @@ int main() {
     test_launch_geometry_validation();
     test_null_pointer_guards();
     test_dtype_and_layout_validation();
+    test_typed_buffers_pinned_streams_and_events();
 
     if (g_failures != 0) {
         std::fprintf(stderr, "curust_bridge_tests: %d failure(s)\n", g_failures);

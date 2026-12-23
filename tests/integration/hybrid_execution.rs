@@ -229,3 +229,60 @@ fn dtype_and_custom_pod_layout_validation_works() {
     as_device_bytes_mut(&mut dst).copy_from_slice(as_device_bytes(&src));
     assert_eq!(dst, src);
 }
+
+#[test]
+fn typed_buffers_pinned_streams_and_events_lifecycle() {
+    use curust_sdk::{CudaEvent, CudaStream, DType, PinnedBuffer};
+
+    if !require_or_skip_cuda("typed_buffers_pinned_streams_and_events_lifecycle") {
+        return;
+    }
+
+    #[repr(C)]
+    #[derive(Debug, Clone, Copy, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
+    struct Pair {
+        a: i32,
+        b: i32,
+    }
+
+    let mut ctx = CudaContext::new(0).expect("device 0 context");
+
+    // Typed f64 round-trip
+    let mut d_f64 = ctx.alloc_typed::<f64>(16).unwrap();
+    assert_eq!(d_f64.dtype(), DType::F64);
+    assert_eq!(d_f64.byte_len(), 16 * 8);
+    let src_f64: Vec<f64> = (0..16).map(|i| i as f64 * 1.25).collect();
+    let mut dst_f64 = vec![0.0_f64; 16];
+    ctx.copy_from_host_typed(&mut d_f64, &src_f64).unwrap();
+    ctx.copy_to_host_typed(&d_f64, &mut dst_f64).unwrap();
+    assert_eq!(dst_f64, src_f64);
+
+    // Typed custom Pod struct round-trip
+    let mut d_pair = ctx.alloc_typed::<Pair>(4).unwrap();
+    assert_eq!(d_pair.dtype(), DType::Custom);
+    let src_pair = [Pair { a: 1, b: -2 }; 4];
+    let mut dst_pair = [Pair { a: 0, b: 0 }; 4];
+    ctx.copy_from_host_typed(&mut d_pair, &src_pair).unwrap();
+    ctx.copy_to_host_typed(&d_pair, &mut dst_pair).unwrap();
+    assert_eq!(dst_pair, src_pair);
+
+    // Zero-initialized pinned buffer
+    let mut pin = PinnedBuffer::<f32>::new(32).unwrap();
+    assert!(pin.as_slice().iter().all(|&v| v == 0.0));
+    pin.as_mut_slice()[0] = 42.5;
+    assert_eq!(pin.as_slice()[0], 42.5);
+
+    // Stream and event ordering + timing
+    let mut s1 = CudaStream::new(0).unwrap();
+    let mut s2 = CudaStream::new(0).unwrap();
+    let mut start = CudaEvent::new(0, true).unwrap();
+    let mut end = CudaEvent::new(0, true).unwrap();
+    start.record(&mut s1).unwrap();
+    s2.wait_event(&start).unwrap();
+    end.record(&mut s1).unwrap();
+    end.synchronize().unwrap();
+    s2.synchronize().unwrap();
+    assert!(end.is_ready().unwrap());
+    assert!(s1.is_ready().unwrap());
+    assert!(start.elapsed_ms(&end).unwrap() >= 0.0);
+}
