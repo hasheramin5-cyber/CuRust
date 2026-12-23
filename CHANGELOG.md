@@ -4,6 +4,19 @@ All notable changes to CuRust are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.0] - 2026-12-23 (Prerelease — GPU runtime unverified)
+
+### Added
+- Multi-dtype arithmetic on sealed `NumericElement` (`f32`, `f64`, `i32`, `i64`): `add_op`, `mul_add_op`, `to_raw_bits`, and `from_raw_bits` (wrapping signed integer semantics, `mul_add` for floats).
+- N-dimensional tensor and view types in `curust-core` (`MAX_TENSOR_RANK = 8`, `MemoryOrder`, `TensorLayout`, `HostTensor<T>`, `TensorView<T>`, `TensorViewMut<T>`) with row-major, column-major, and custom element strides, rank-0 scalars, zero-sized tensors, transpose, slice with positive/negative step, strict equal-shape validation (no broadcasting), checked `i128` bounds math, and internal overlap rejection for mutable views.
+- `axpy_typed`, `vector_add_typed`, `tensor_axpy`, and `tensor_add` across `CpuBackend`, `CudaContext`, `CudaBackend`, and `Executor`.
+- `CurustScalar` (16 bytes, align 8) and `CurustStridedTensorDesc` (144 bytes, align 8) in C ABI, portable checked `uint64_t` validation in `curust_bridge.cpp` (no `__int128`), and explicitly instantiated templated contiguous & strided CUDA kernels for `float`, `double`, `int32_t`, `int64_t` using unsigned arithmetic for signed integers.
+- Expanded Rust parity/edge-case tests (wrapping overflow, `NaN`/`Inf`, transposed strided tensors) and CTest validation for typed and strided tensor launches.
+
+### Verification Status
+- Verified in CPU-only mode (`CURUST_ENABLE_CUDA=OFF`): `cargo fmt`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace -- --nocapture` (including 3/3 `compile_fail` doctests), CMake CPU-stub build, and CTest `curust_bridge_tests`.
+- **GPU runtime unverified**: no NVIDIA GPU or CUDA Toolkit is present locally or in CI.
+
 ## [0.2.0] - 2026-12-23 (Prerelease — GPU runtime unverified)
 
 ### Added
