@@ -1,7 +1,9 @@
 #include "curust_ffi.h"
+#include "curust_bridge_internal.h"
 
 #include <cstring>
 #include <exception>
+#include <limits>
 #include <new>
 #include <string>
 
@@ -10,19 +12,10 @@
 #include "curust_kernels.cuh"
 #endif
 
-struct CurustContext {
-    int32_t device_id = 0;
-#if CURUST_HAS_CUDA
-    cudaStream_t stream = nullptr;
-#endif
-    std::string last_error;
-};
-
-struct CurustDeviceBuffer {
-    float* ptr = nullptr;
-    size_t len = 0;
-    int32_t device_id = 0;
-};
+static_assert(
+    sizeof(CurustStatus) == sizeof(int32_t),
+    "CurustStatus must match int32_t across FFI"
+);
 
 namespace {
 
@@ -35,6 +28,18 @@ void set_context_error(CurustContext* ctx, const char* msg) noexcept {
     } catch (...) {
         // Never allow allocation errors in diagnostics to unwind across FFI.
     }
+}
+
+bool check_buffer_device(
+    CurustContext* ctx,
+    const CurustDeviceBuffer* buf,
+    const char* err_msg
+) noexcept {
+    if (buf->device_id != ctx->device_id) {
+        set_context_error(ctx, err_msg);
+        return false;
+    }
+    return true;
 }
 
 #if CURUST_HAS_CUDA
@@ -178,11 +183,19 @@ CurustStatus curust_context_create(int32_t device_id, CurustContext** out_ctx) {
             return map_cuda_error(nullptr, err);
         }
 
+        cudaDeviceProp prop{};
+        err = cudaGetDeviceProperties(&prop, device_id);
+        if (err != cudaSuccess) {
+            return map_cuda_error(nullptr, err);
+        }
+
         CurustContext* ctx = new (std::nothrow) CurustContext();
         if (!ctx) {
             return CURUST_STATUS_OUT_OF_MEMORY;
         }
         ctx->device_id = device_id;
+        ctx->max_threads_per_block = prop.maxThreadsPerBlock;
+        ctx->max_grid_dim_x = prop.maxGridSize[0];
         err = cudaStreamCreateWithFlags(&ctx->stream, cudaStreamNonBlocking);
         if (err != cudaSuccess) {
             delete ctx;
@@ -255,6 +268,12 @@ CurustStatus curust_buffer_alloc(
     }
     *out_buf = nullptr;
 
+    size_t bytes = 0;
+    if (!curust_internal_checked_mul_size(len_elements, sizeof(float), &bytes)) {
+        set_context_error(ctx, "Device buffer byte size overflow");
+        return CURUST_STATUS_INVALID_ARGUMENT;
+    }
+
 #if CURUST_HAS_CUDA
     try {
         CurustDeviceBuffer* buf = new (std::nothrow) CurustDeviceBuffer();
@@ -270,7 +289,6 @@ CurustStatus curust_buffer_alloc(
                 delete buf;
                 return map_cuda_error(ctx, err);
             }
-            const size_t bytes = len_elements * sizeof(float);
             err = cudaMalloc(reinterpret_cast<void**>(&buf->ptr), bytes);
             if (err != cudaSuccess) {
                 delete buf;
@@ -283,7 +301,7 @@ CurustStatus curust_buffer_alloc(
         return CURUST_STATUS_INTERNAL_EXCEPTION;
     }
 #else
-    (void)len_elements;
+    (void)bytes;
     return CURUST_STATUS_NO_CUDA_DEVICE;
 #endif
 }
@@ -313,6 +331,13 @@ size_t curust_buffer_len(const CurustDeviceBuffer* buf) {
     return buf->len;
 }
 
+int32_t curust_buffer_device_id(const CurustDeviceBuffer* buf) {
+    if (!buf) {
+        return -1;
+    }
+    return buf->device_id;
+}
+
 CurustStatus curust_buffer_copy_from_host(
     CurustContext* ctx,
     CurustDeviceBuffer* dst,
@@ -321,6 +346,14 @@ CurustStatus curust_buffer_copy_from_host(
 ) {
     if (!ctx || !dst) {
         return CURUST_STATUS_NULL_POINTER;
+    }
+    if (!check_buffer_device(ctx, dst, "Destination buffer belongs to a different CUDA device")) {
+        return CURUST_STATUS_INVALID_ARGUMENT;
+    }
+    size_t bytes = 0;
+    if (!curust_internal_checked_mul_size(len_elements, sizeof(float), &bytes)) {
+        set_context_error(ctx, "Host-to-device copy byte size overflow");
+        return CURUST_STATUS_INVALID_ARGUMENT;
     }
     if (len_elements > dst->len) {
         set_context_error(ctx, "Host copy length exceeds device buffer capacity");
@@ -339,16 +372,18 @@ CurustStatus curust_buffer_copy_from_host(
         if (err != cudaSuccess) {
             return map_cuda_error(ctx, err);
         }
-        const size_t bytes = len_elements * sizeof(float);
         err = cudaMemcpyAsync(dst->ptr, src_host, bytes, cudaMemcpyHostToDevice, ctx->stream);
         if (err != cudaSuccess) {
             return map_cuda_error(ctx, err);
         }
-        return CURUST_STATUS_OK;
+        // Complete before returning so borrowed host memory cannot be freed or mutated in flight.
+        err = cudaStreamSynchronize(ctx->stream);
+        return map_cuda_error(ctx, err);
     } catch (...) {
         return CURUST_STATUS_INTERNAL_EXCEPTION;
     }
 #else
+    (void)bytes;
     return CURUST_STATUS_NO_CUDA_DEVICE;
 #endif
 }
@@ -361,6 +396,14 @@ CurustStatus curust_buffer_copy_to_host(
 ) {
     if (!ctx || !src) {
         return CURUST_STATUS_NULL_POINTER;
+    }
+    if (!check_buffer_device(ctx, src, "Source buffer belongs to a different CUDA device")) {
+        return CURUST_STATUS_INVALID_ARGUMENT;
+    }
+    size_t bytes = 0;
+    if (!curust_internal_checked_mul_size(len_elements, sizeof(float), &bytes)) {
+        set_context_error(ctx, "Device-to-host copy byte size overflow");
+        return CURUST_STATUS_INVALID_ARGUMENT;
     }
     if (len_elements > src->len) {
         set_context_error(ctx, "Device copy length exceeds host buffer capacity");
@@ -379,7 +422,6 @@ CurustStatus curust_buffer_copy_to_host(
         if (err != cudaSuccess) {
             return map_cuda_error(ctx, err);
         }
-        const size_t bytes = len_elements * sizeof(float);
         err = cudaMemcpyAsync(dst_host, src->ptr, bytes, cudaMemcpyDeviceToHost, ctx->stream);
         if (err != cudaSuccess) {
             return map_cuda_error(ctx, err);
@@ -390,6 +432,7 @@ CurustStatus curust_buffer_copy_to_host(
         return CURUST_STATUS_INTERNAL_EXCEPTION;
     }
 #else
+    (void)bytes;
     return CURUST_STATUS_NO_CUDA_DEVICE;
 #endif
 }
@@ -404,8 +447,22 @@ CurustStatus curust_launch_axpy(
     if (!ctx || !x || !y) {
         return CURUST_STATUS_NULL_POINTER;
     }
+    if (!check_buffer_device(ctx, x, "AXPY input buffer x belongs to a different CUDA device") ||
+        !check_buffer_device(ctx, y, "AXPY buffer y belongs to a different CUDA device")) {
+        return CURUST_STATUS_INVALID_ARGUMENT;
+    }
     if (x->len != y->len) {
         set_context_error(ctx, "AXPY buffer length mismatch");
+        return CURUST_STATUS_INVALID_ARGUMENT;
+    }
+    const char* geom_err = nullptr;
+    if (!curust_internal_validate_launch_geometry(
+            config,
+            ctx->max_threads_per_block,
+            ctx->max_grid_dim_x,
+            &geom_err
+        )) {
+        set_context_error(ctx, geom_err);
         return CURUST_STATUS_INVALID_ARGUMENT;
     }
     if (x->len == 0) {
@@ -418,13 +475,12 @@ CurustStatus curust_launch_axpy(
         if (err != cudaSuccess) {
             return map_cuda_error(ctx, err);
         }
-        const uint32_t block_size = (config.block_size == 0) ? 256u : config.block_size;
         err = curust_cuda_launch_axpy(
             alpha,
             x->ptr,
             y->ptr,
             x->len,
-            block_size,
+            config.block_size,
             config.grid_size,
             ctx->stream
         );
@@ -438,7 +494,6 @@ CurustStatus curust_launch_axpy(
     }
 #else
     (void)alpha;
-    (void)config;
     return CURUST_STATUS_NO_CUDA_DEVICE;
 #endif
 }
@@ -453,8 +508,23 @@ CurustStatus curust_launch_vector_add(
     if (!ctx || !a || !b || !out) {
         return CURUST_STATUS_NULL_POINTER;
     }
+    if (!check_buffer_device(ctx, a, "Vector add buffer a belongs to a different CUDA device") ||
+        !check_buffer_device(ctx, b, "Vector add buffer b belongs to a different CUDA device") ||
+        !check_buffer_device(ctx, out, "Vector add buffer out belongs to a different CUDA device")) {
+        return CURUST_STATUS_INVALID_ARGUMENT;
+    }
     if (a->len != b->len || a->len != out->len) {
         set_context_error(ctx, "Vector add buffer length mismatch");
+        return CURUST_STATUS_INVALID_ARGUMENT;
+    }
+    const char* geom_err = nullptr;
+    if (!curust_internal_validate_launch_geometry(
+            config,
+            ctx->max_threads_per_block,
+            ctx->max_grid_dim_x,
+            &geom_err
+        )) {
+        set_context_error(ctx, geom_err);
         return CURUST_STATUS_INVALID_ARGUMENT;
     }
     if (a->len == 0) {
@@ -467,13 +537,12 @@ CurustStatus curust_launch_vector_add(
         if (err != cudaSuccess) {
             return map_cuda_error(ctx, err);
         }
-        const uint32_t block_size = (config.block_size == 0) ? 256u : config.block_size;
         err = curust_cuda_launch_vector_add(
             a->ptr,
             b->ptr,
             out->ptr,
             a->len,
-            block_size,
+            config.block_size,
             config.grid_size,
             ctx->stream
         );
@@ -486,7 +555,6 @@ CurustStatus curust_launch_vector_add(
         return CURUST_STATUS_INTERNAL_EXCEPTION;
     }
 #else
-    (void)config;
     return CURUST_STATUS_NO_CUDA_DEVICE;
 #endif
 }

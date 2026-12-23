@@ -7,7 +7,11 @@ use curust_core::CuRustError;
 
 pub const CURUST_ABI_VERSION: u32 = 1;
 
-#[repr(C)]
+/// Raw integer status returned across the C ABI boundary so unknown values
+/// cannot produce undefined behavior by directly transmuting into a Rust enum.
+pub type CurustRawStatus = i32;
+
+#[repr(i32)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CurustStatus {
     Ok = 0,
@@ -20,6 +24,26 @@ pub enum CurustStatus {
     NotInitialized = 7,
     InternalException = 8,
     Unsupported = 9,
+}
+
+impl TryFrom<CurustRawStatus> for CurustStatus {
+    type Error = CurustRawStatus;
+
+    fn try_from(code: CurustRawStatus) -> std::result::Result<Self, Self::Error> {
+        match code {
+            0 => Ok(Self::Ok),
+            1 => Ok(Self::InvalidArgument),
+            2 => Ok(Self::NullPointer),
+            3 => Ok(Self::OutOfMemory),
+            4 => Ok(Self::NoCudaDevice),
+            5 => Ok(Self::CudaRuntimeError),
+            6 => Ok(Self::KernelLaunchError),
+            7 => Ok(Self::NotInitialized),
+            8 => Ok(Self::InternalException),
+            9 => Ok(Self::Unsupported),
+            other => Err(other),
+        }
+    }
 }
 
 #[repr(C)]
@@ -111,39 +135,66 @@ pub fn map_status(status: CurustStatus, detail: Option<String>) -> CuRustError {
     }
 }
 
+/// Safely converts a raw integer status code from C into `Result<()>`.
+pub fn map_raw_status(
+    raw_code: CurustRawStatus,
+    detail: Option<String>,
+) -> curust_core::Result<()> {
+    match CurustStatus::try_from(raw_code) {
+        Ok(CurustStatus::Ok) => Ok(()),
+        Ok(status) => Err(map_status(status, detail)),
+        Err(unknown) => {
+            let message = detail
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| format!("Unknown native status code: {unknown}"));
+            Err(CuRustError::FfiError {
+                code: unknown,
+                message,
+            })
+        }
+    }
+}
+
 #[cfg(curust_has_native_bridge)]
 extern "C" {
     pub fn curust_abi_version() -> u32;
-    pub fn curust_get_device_count(out_count: *mut i32) -> CurustStatus;
-    pub fn curust_get_device_info(device_id: i32, out_info: *mut CurustDeviceInfo) -> CurustStatus;
-    pub fn curust_status_message(status: CurustStatus) -> *const c_char;
+    pub fn curust_get_device_count(out_count: *mut i32) -> CurustRawStatus;
+    pub fn curust_get_device_info(
+        device_id: i32,
+        out_info: *mut CurustDeviceInfo,
+    ) -> CurustRawStatus;
+    pub fn curust_status_message(status: CurustRawStatus) -> *const c_char;
 
-    pub fn curust_context_create(device_id: i32, out_ctx: *mut *mut CurustContext) -> CurustStatus;
+    pub fn curust_context_create(
+        device_id: i32,
+        out_ctx: *mut *mut CurustContext,
+    ) -> CurustRawStatus;
     pub fn curust_context_destroy(ctx: *mut CurustContext);
-    pub fn curust_context_synchronize(ctx: *mut CurustContext) -> CurustStatus;
+    pub fn curust_context_synchronize(ctx: *mut CurustContext) -> CurustRawStatus;
     pub fn curust_context_last_error(ctx: *const CurustContext) -> *const c_char;
 
     pub fn curust_buffer_alloc(
         ctx: *mut CurustContext,
         len_elements: usize,
         out_buf: *mut *mut CurustDeviceBuffer,
-    ) -> CurustStatus;
+    ) -> CurustRawStatus;
     pub fn curust_buffer_free(buf: *mut CurustDeviceBuffer);
     pub fn curust_buffer_len(buf: *const CurustDeviceBuffer) -> usize;
+    pub fn curust_buffer_device_id(buf: *const CurustDeviceBuffer) -> i32;
 
     pub fn curust_buffer_copy_from_host(
         ctx: *mut CurustContext,
         dst: *mut CurustDeviceBuffer,
         src_host: *const f32,
         len_elements: usize,
-    ) -> CurustStatus;
+    ) -> CurustRawStatus;
 
     pub fn curust_buffer_copy_to_host(
         ctx: *mut CurustContext,
         src: *const CurustDeviceBuffer,
         dst_host: *mut f32,
         len_elements: usize,
-    ) -> CurustStatus;
+    ) -> CurustRawStatus;
 
     pub fn curust_launch_axpy(
         ctx: *mut CurustContext,
@@ -151,7 +202,7 @@ extern "C" {
         x: *const CurustDeviceBuffer,
         y: *mut CurustDeviceBuffer,
         config: CurustLaunchConfig,
-    ) -> CurustStatus;
+    ) -> CurustRawStatus;
 
     pub fn curust_launch_vector_add(
         ctx: *mut CurustContext,
@@ -159,7 +210,7 @@ extern "C" {
         b: *const CurustDeviceBuffer,
         out: *mut CurustDeviceBuffer,
         config: CurustLaunchConfig,
-    ) -> CurustStatus;
+    ) -> CurustRawStatus;
 }
 
 #[cfg(test)]
@@ -169,6 +220,7 @@ mod tests {
 
     #[test]
     fn ffi_struct_layouts_are_stable() {
+        assert_eq!(size_of::<CurustStatus>(), size_of::<CurustRawStatus>());
         assert_eq!(size_of::<CurustLaunchConfig>(), 8);
         assert_eq!(align_of::<CurustLaunchConfig>(), 4);
         assert!(size_of::<CurustDeviceInfo>() >= 280);
@@ -188,5 +240,38 @@ mod tests {
             map_status(CurustStatus::InternalException, None),
             CuRustError::InternalException(_)
         ));
+    }
+
+    #[test]
+    fn raw_status_conversion_handles_valid_and_unknown_codes() {
+        let all_valid = [
+            CurustStatus::Ok,
+            CurustStatus::InvalidArgument,
+            CurustStatus::NullPointer,
+            CurustStatus::OutOfMemory,
+            CurustStatus::NoCudaDevice,
+            CurustStatus::CudaRuntimeError,
+            CurustStatus::KernelLaunchError,
+            CurustStatus::NotInitialized,
+            CurustStatus::InternalException,
+            CurustStatus::Unsupported,
+        ];
+        for expected in all_valid {
+            assert_eq!(CurustStatus::try_from(expected as i32), Ok(expected));
+        }
+
+        assert!(map_raw_status(0, None).is_ok());
+        assert!(matches!(
+            map_raw_status(CurustStatus::OutOfMemory as i32, Some("oom".to_owned())),
+            Err(CuRustError::OutOfMemory(msg)) if msg == "oom"
+        ));
+
+        for unknown in [-1, 10, 999, i32::MIN, i32::MAX] {
+            assert_eq!(CurustStatus::try_from(unknown), Err(unknown));
+            assert!(matches!(
+                map_raw_status(unknown, None),
+                Err(CuRustError::FfiError { code, .. }) if code == unknown
+            ));
+        }
     }
 }

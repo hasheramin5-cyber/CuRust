@@ -87,6 +87,12 @@ fn main() {
     println!(
         "cargo:rerun-if-changed={}",
         repo_root
+            .join("native/bridge/src/curust_bridge_internal.h")
+            .display()
+    );
+    println!(
+        "cargo:rerun-if-changed={}",
+        repo_root
             .join("native/bridge/src/curust_bridge.cpp")
             .display()
     );
@@ -153,6 +159,7 @@ fn main() {
         .arg("-B")
         .arg(&build_dir)
         .arg("-DCURUST_ENABLE_CUDA=ON")
+        .arg("-DCURUST_BUILD_TESTS=OFF")
         .arg("-DCMAKE_BUILD_TYPE=Release");
 
     if let Ok(archs) = env::var("CURUST_CUDA_ARCHITECTURES") {

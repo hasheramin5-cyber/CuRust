@@ -1,7 +1,11 @@
 pub mod ffi;
 
 #[cfg(curust_has_native_bridge)]
-use curust_core::{validate_axpy_slices, validate_launch_config, validate_vector_add_slices};
+use curust_core::{
+    checked_byte_size, validate_axpy_slices, validate_device_match, validate_launch_config,
+    validate_launch_config_for_device, validate_vector_add_slices, DeviceLaunchLimits,
+    MAX_GRID_SIZE_X,
+};
 use curust_core::{
     BackendCapabilities, BackendKind, ComputeBackend, CuRustError, LaunchConfig, Result,
 };
@@ -14,8 +18,8 @@ mod native_impl {
         curust_buffer_copy_to_host, curust_buffer_free, curust_buffer_len, curust_context_create,
         curust_context_destroy, curust_context_last_error, curust_context_synchronize,
         curust_get_device_count, curust_get_device_info, curust_launch_axpy,
-        curust_launch_vector_add, map_status, CurustContext, CurustDeviceBuffer, CurustDeviceInfo,
-        CurustLaunchConfig, CurustStatus, CURUST_ABI_VERSION,
+        curust_launch_vector_add, map_raw_status, CurustContext, CurustDeviceBuffer,
+        CurustDeviceInfo, CurustLaunchConfig, CurustRawStatus, CurustStatus, CURUST_ABI_VERSION,
     };
     use std::ffi::CStr;
     use std::ptr;
@@ -42,11 +46,13 @@ mod native_impl {
         }
     }
 
-    fn check_status(ctx: *mut CurustContext, status: CurustStatus) -> Result<()> {
-        if status == CurustStatus::Ok {
-            return Ok(());
-        }
-        Err(map_status(status, context_error_detail(ctx)))
+    fn check_status(ctx: *mut CurustContext, raw_status: CurustRawStatus) -> Result<()> {
+        let detail = if raw_status == CurustStatus::Ok as CurustRawStatus {
+            None
+        } else {
+            context_error_detail(ctx)
+        };
+        map_raw_status(raw_status, detail)
     }
 
     /// Returns `true` if the native CUDA bridge is compiled and at least one CUDA device exists.
@@ -129,22 +135,31 @@ mod native_impl {
 
         /// Allocates a device buffer of `len` `f32` elements.
         pub fn alloc_buffer(&mut self, len: usize) -> Result<CudaDeviceBuffer> {
+            let _ = checked_byte_size::<f32>(len)?;
             let mut raw_buf: *mut CurustDeviceBuffer = ptr::null_mut();
             // SAFETY: `self.raw` is live and `raw_buf` is a valid out-pointer.
             let status = unsafe { curust_buffer_alloc(self.raw, len, &mut raw_buf) };
             check_status(self.raw, status)?;
-            Ok(CudaDeviceBuffer { raw: raw_buf })
+            Ok(CudaDeviceBuffer {
+                raw: raw_buf,
+                device_id: self.device_id,
+            })
         }
 
-        /// Copies host slice data into `dst` asynchronously on the context stream.
+        /// Copies host slice data into `dst`, completing before return so any
+        /// borrowed host memory may be safely mutated or dropped afterwards.
         pub fn copy_from_host(&mut self, dst: &mut CudaDeviceBuffer, src: &[f32]) -> Result<()> {
+            validate_device_match(self.device_id, dst.device_id(), "dst")?;
+            let _ = checked_byte_size::<f32>(src.len())?;
             if src.len() > dst.len() {
                 return Err(CuRustError::LengthMismatch {
                     expected: dst.len(),
                     actual: src.len(),
                 });
             }
-            // SAFETY: `self.raw`, `dst.raw`, and `src` are valid for `src.len()` elements.
+            // SAFETY: `self.raw`, `dst.raw`, and `src` are valid for `src.len()` elements,
+            // `dst` belongs to `self.device_id`, and `curust_buffer_copy_from_host`
+            // synchronizes the stream before returning so `src` is not accessed after return.
             let status =
                 unsafe { curust_buffer_copy_from_host(self.raw, dst.raw, src.as_ptr(), src.len()) };
             check_status(self.raw, status)
@@ -152,13 +167,16 @@ mod native_impl {
 
         /// Copies device buffer contents into `dst` and synchronizes the stream.
         pub fn copy_to_host(&mut self, src: &CudaDeviceBuffer, dst: &mut [f32]) -> Result<()> {
+            validate_device_match(self.device_id, src.device_id(), "src")?;
+            let _ = checked_byte_size::<f32>(dst.len())?;
             if dst.len() > src.len() {
                 return Err(CuRustError::LengthMismatch {
                     expected: src.len(),
                     actual: dst.len(),
                 });
             }
-            // SAFETY: `self.raw`, `src.raw`, and `dst` are valid for `dst.len()` elements.
+            // SAFETY: `self.raw`, `src.raw`, and `dst` are valid for `dst.len()` elements,
+            // `src` belongs to `self.device_id`, and the bridge synchronizes before returning.
             let status = unsafe {
                 curust_buffer_copy_to_host(self.raw, src.raw, dst.as_mut_ptr(), dst.len())
             };
@@ -174,6 +192,8 @@ mod native_impl {
             config: LaunchConfig,
         ) -> Result<()> {
             validate_launch_config(config)?;
+            validate_device_match(self.device_id, x.device_id(), "x")?;
+            validate_device_match(self.device_id, y.device_id(), "y")?;
             if x.len() != y.len() {
                 return Err(CuRustError::LengthMismatch {
                     expected: x.len(),
@@ -184,7 +204,7 @@ mod native_impl {
                 block_size: config.block_size,
                 grid_size: config.grid_size,
             };
-            // SAFETY: `self.raw`, `x.raw`, and `y.raw` are valid live handles.
+            // SAFETY: `self.raw`, `x.raw`, and `y.raw` are valid live handles on `self.device_id`.
             let status = unsafe { curust_launch_axpy(self.raw, alpha, x.raw, y.raw, ffi_cfg) };
             check_status(self.raw, status)
         }
@@ -198,6 +218,9 @@ mod native_impl {
             config: LaunchConfig,
         ) -> Result<()> {
             validate_launch_config(config)?;
+            validate_device_match(self.device_id, a.device_id(), "a")?;
+            validate_device_match(self.device_id, b.device_id(), "b")?;
+            validate_device_match(self.device_id, out.device_id(), "out")?;
             if a.len() != b.len() {
                 return Err(CuRustError::LengthMismatch {
                     expected: a.len(),
@@ -214,7 +237,7 @@ mod native_impl {
                 block_size: config.block_size,
                 grid_size: config.grid_size,
             };
-            // SAFETY: `self.raw`, `a.raw`, `b.raw`, and `out.raw` are valid live handles.
+            // SAFETY: `self.raw`, `a.raw`, `b.raw`, and `out.raw` are valid live handles on `self.device_id`.
             let status =
                 unsafe { curust_launch_vector_add(self.raw, a.raw, b.raw, out.raw, ffi_cfg) };
             check_status(self.raw, status)
@@ -234,6 +257,7 @@ mod native_impl {
     /// Owns a device-side `float` buffer allocated via the C++ CUDA bridge.
     pub struct CudaDeviceBuffer {
         raw: *mut CurustDeviceBuffer,
+        device_id: i32,
     }
 
     // SAFETY: The underlying device pointer is managed by the CUDA driver and freed via `cudaFree`.
@@ -249,6 +273,11 @@ mod native_impl {
         /// Returns `true` if the buffer has zero elements.
         pub fn is_empty(&self) -> bool {
             self.len() == 0
+        }
+
+        /// Returns the CUDA device ID owning this buffer.
+        pub fn device_id(&self) -> i32 {
+            self.device_id
         }
     }
 
@@ -279,6 +308,17 @@ mod native_impl {
         pub fn with_launch_config(device_id: i32, launch_config: LaunchConfig) -> Result<Self> {
             validate_launch_config(launch_config)?;
             let capabilities = device_info(device_id)?;
+            if let Some(max_threads) = capabilities.max_threads_per_block {
+                if max_threads > 0 {
+                    validate_launch_config_for_device(
+                        launch_config,
+                        DeviceLaunchLimits {
+                            max_threads_per_block: max_threads as u32,
+                            max_grid_size_x: MAX_GRID_SIZE_X,
+                        },
+                    )?;
+                }
+            }
             let ctx = CudaContext::new(device_id)?;
             Ok(Self {
                 ctx: Mutex::new(ctx),
@@ -372,6 +412,7 @@ mod stub_impl {
 
     pub struct CudaDeviceBuffer {
         len: usize,
+        device_id: i32,
     }
 
     impl CudaDeviceBuffer {
@@ -381,6 +422,10 @@ mod stub_impl {
 
         pub fn is_empty(&self) -> bool {
             self.len == 0
+        }
+
+        pub fn device_id(&self) -> i32 {
+            self.device_id
         }
     }
 

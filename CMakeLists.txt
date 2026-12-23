@@ -7,6 +7,11 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 
 option(CURUST_ENABLE_CUDA "Enable NVIDIA CUDA kernel compilation" ON)
+option(CURUST_BUILD_TESTS "Build native C++ bridge unit tests" ON)
+
+if(CURUST_BUILD_TESTS)
+    include(CTest)
+endif()
 
 if(NOT DEFINED CMAKE_CUDA_ARCHITECTURES)
     set(CMAKE_CUDA_ARCHITECTURES "75;80;86;89" CACHE STRING "Target CUDA SM architectures")

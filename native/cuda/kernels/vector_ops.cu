@@ -19,7 +19,7 @@ uint32_t resolve_grid_size(size_t n, uint32_t block_size, uint32_t requested) {
     if (requested > 0) {
         return requested;
     }
-    const size_t blocks = (n + static_cast<size_t>(block_size) - 1) / static_cast<size_t>(block_size);
+    const size_t blocks = (n - 1) / static_cast<size_t>(block_size) + 1;
     return static_cast<uint32_t>(std::min<size_t>(blocks, kMaxAutoGridBlocks));
 }
 
