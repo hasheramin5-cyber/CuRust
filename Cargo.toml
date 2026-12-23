@@ -22,7 +22,7 @@ curust-cuda-backend = { path = "crates/cuda-backend" }
 curust-sdk = { path = "crates/sdk" }
 bytemuck = { version = "1", features = ["derive"] }
 criterion = "0.8"
-pyo3 = "0.29"
+pyo3 = "0.30"
 
 [profile.release]
 opt-level = 3
