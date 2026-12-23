@@ -19,8 +19,8 @@ Read this file first when resuming work.
 
 | Phase | Title | Status | Verified How | Pending |
 |---|---|---|---|---|
-| 0 | Audit, baseline, and safety fixes | Complete (pending PR merge) | Baseline `fmt`/`clippy`/`test`, CMake CPU-stub build, and Criterion CPU benchmark recorded in `docs/benchmarks/baseline.md`. Fixes (a)–(f) verified locally via `cargo fmt`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace -- --nocapture` (with explicit `SKIPPED [...]` lines), direct `cpu_gpu_parity` run with `CURUST_REQUIRE_CUDA=1` (exit 101 as required), and CTest `curust_bridge_tests` (`1/1 passed`). | Open PR, wait for CI, merge to `main`. GPU runtime tests remain unverified locally. |
-| 1 | Memory model and layout | Pending | — | Sealed dtype trait, `bytemuck::Pod + Zeroable` custom structs, layout assertions, `docs/memory-model.md` |
+| 0 | Audit, baseline, and safety fixes | Done (merged PR #3, `c25abf9`) | Baseline `fmt`/`clippy`/`test`, CMake CPU-stub build, and Criterion CPU benchmark recorded in `docs/benchmarks/baseline.md`. Fixes (a)–(f) passed locally and in GitHub Actions CI (including CTest `curust_bridge_tests` and `CURUST_REQUIRE_CUDA=1` exit 101). | GPU runtime tests unverified locally. |
+| 1 | Memory model and layout | Complete (pending PR merge) | Sealed `NumericElement`, `DeviceCopy` (`bytemuck::Pod + Zeroable`), `DType`, `TypeLayout`/`FieldLayout`, `assert_device_layout!`, C ABI & C++ bridge validation, `compile_fail` doctests (3/3 passed), `cargo fmt`/`clippy`/`test`, CTest `curust_bridge_tests` (`1/1`), and `docs/memory-model.md`. | Open PR, wait CI, merge. GPU runtime tests unverified locally. |
 | 2 | Ownership and FFI | Pending | — | RAII wrappers (stream/event/pinned/buffer/context), generic typed buffers, `CURUST_ABI_VERSION` 2, release `v0.2.0` (`--prerelease`) |
 | 3 | Data types and tensors | Pending | — | `f32`/`f64`/`i32`/`i64` CPU & CUDA kernels, wrapping ints, N-D tensors/views, release `v0.3.0` (`--prerelease`) |
 | 4 | Pinned host memory | Pending | — | `PinnedBuffer<T>`, ownership-transfer async H2D/D2H, `compile_fail` tests, release `v0.4.0` (`--prerelease`) |

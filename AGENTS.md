@@ -6,18 +6,18 @@ This file documents the architecture, build/test commands, safety invariants, an
 
 | Layer | Path | Responsibility |
 |---|---|---|
-| Core contracts | `crates/core` (`curust-core`) | `ComputeBackend` trait, `BackendKind`, `BackendPreference`, `LaunchConfig`, `DeviceLaunchLimits`, `CuRustError`, validation helpers (`checked_byte_size`, `validate_device_match`, `validate_launch_config*`, `check_cuda_test_requirement`) |
+| Core contracts | `crates/core` (`curust-core`) | `ComputeBackend` trait, `BackendKind`, `BackendPreference`, `LaunchConfig`, `DeviceLaunchLimits`, `CuRustError`, `DType`, sealed `NumericElement`, `DeviceCopy` (`bytemuck::Pod + Zeroable`), `TypeLayout`/`FieldLayout`, `assert_device_layout!`, validation helpers |
 | CPU backend | `crates/cpu-backend` (`curust-cpu-backend`) | Pure-Rust deterministic CPU implementation and fallback |
-| CUDA backend & FFI | `crates/cuda-backend` (`curust-cuda-backend`) | `build.rs` CMake orchestrator, `#[repr(C)]`/`#[repr(i32)]` FFI bindings (`ffi.rs`), RAII wrappers (`CudaContext`, `CudaDeviceBuffer`, `CudaBackend`), stub mode when CUDA is disabled/missing |
+| CUDA backend & FFI | `crates/cuda-backend` (`curust-cuda-backend`) | `build.rs` CMake orchestrator, `#[repr(C)]`/`#[repr(i32)]` FFI bindings (`ffi.rs`), RAII wrappers (`CudaContext`, `CudaDeviceBuffer`, `CudaBackend`), `validate_type_layout_ffi`, stub mode when CUDA is disabled/missing |
 | Public SDK | `crates/sdk` (`curust-sdk`) | `Executor`, `ExecutorConfig`, re-exports, workspace tests/benches/examples wiring |
-| C ABI header | `native/bridge/include/curust_ffi.h` | Stable C ABI (`CURUST_ABI_VERSION`, `CurustStatus`, `CurustDeviceInfo`, `CurustLaunchConfig`, opaque handles) |
-| C++ bridge | `native/bridge/src/curust_bridge.cpp` | CUDA lifecycle, exception containment, parameter/device/overflow checks (`curust_bridge_internal.h` exposes internal structs for unit tests) |
-| C++ bridge tests | `native/bridge/tests/bridge_tests.cpp` | Dependency-free CTest suite verifying overflow, device mismatch, raw status messages, null checks, and launch-geometry limits |
+| C ABI header | `native/bridge/include/curust_ffi.h` | Stable C ABI (`CURUST_ABI_VERSION`, `CurustStatus`, `CurustDType`, `CurustFieldLayout`, `CurustTypeLayout`, `CurustSampleParticle`, `CurustDeviceInfo`, `CurustLaunchConfig`, opaque handles) |
+| C++ bridge | `native/bridge/src/curust_bridge.cpp` | CUDA lifecycle, exception containment, dtype/layout validation (`static_assert`s), parameter/device/overflow checks (`curust_bridge_internal.h` exposes internal structs for unit tests) |
+| C++ bridge tests | `native/bridge/tests/bridge_tests.cpp` | Dependency-free CTest suite verifying overflow, device mismatch, raw status messages, null checks, launch-geometry limits, and dtype/layout validation |
 | CUDA kernels | `native/cuda/include/curust_kernels.cuh`, `native/cuda/kernels/vector_ops.cu` | Grid-stride `axpy` and `vector_add` kernels |
-| Integration & parity tests | `tests/integration/hybrid_execution.rs`, `tests/correctness/cpu_gpu_parity.rs` | Hybrid dispatch, lifecycle, and CPU/GPU parity tests |
+| Integration & parity tests | `tests/integration/hybrid_execution.rs`, `tests/correctness/cpu_gpu_parity.rs` | Hybrid dispatch, lifecycle, dtype/layout checks, and CPU/GPU parity tests |
 | Benchmarks | `benches/compute_bench.rs` | Criterion benchmarks (CPU baseline and separated CUDA phases) |
 | Examples | `examples/hybrid_vector_ops.rs` | End-to-end hybrid dispatch example |
-| Docs & status | `docs/architecture.md`, `docs/ffi.md`, `docs/performance.md`, `docs/UPGRADE_STATUS.md`, `docs/benchmarks/baseline.md` | Design docs, upgrade tracking, raw baseline benchmarks |
+| Docs & status | `docs/architecture.md`, `docs/ffi.md`, `docs/memory-model.md`, `docs/performance.md`, `docs/UPGRADE_STATUS.md`, `docs/benchmarks/baseline.md` | Design docs, memory model, upgrade tracking, raw baseline benchmarks |
 
 ## Build and Test Commands
 
