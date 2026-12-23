@@ -197,7 +197,7 @@ pytest crates/python/tests -v
 | Operation | Behavior |
 |---|---|
 | `np.asarray(tensor)` / `memoryview(tensor)` | **Zero-copy mutable view** sharing memory with `Tensor`. |
-| `np.asarray(pinned)` / `memoryview(pinned)` | **Zero-copy mutable view** when not in flight; async transfers reject buffers with active views. |
+| `np.asarray(pinned)` / `memoryview(pinned)` | **Zero-copy mutable view** when not in flight; async transfers reject buffers with active views. While in flight, `memoryview(pin)` raises `InvalidInputError` (`np.asarray(pin)` falls back to a 0-d `object` array exposing no memory). |
 | `Tensor.from_numpy(arr)` / `Tensor.from_buffer(obj)` | **Explicit copy** into owned contiguous host memory. |
 | `PinnedBuffer.from_buffer(obj)` | **Explicit copy** into owned page-locked host memory. |
 | `executor.axpy(alpha, x, y)` / `vector_add(a, b, out=...)` | **In-place** over PEP 3118 buffers (contiguous or strided); GIL released; overlapping inputs/outputs and aliasing mutable views are rejected. |

@@ -316,8 +316,22 @@ def test_pinned_and_async_transfer_safety():
     assert pending.direction == "h2d"
     assert pin.in_flight
     assert dev.in_flight
+    # memoryview must raise directly because the buffer exporter rejects in-flight access.
     with pytest.raises(InvalidInputError):
-        _ = np.asarray(pin)
+        _ = memoryview(pin)
+    # NumPy catches buffer-export errors and falls back to a 0-d object array wrapping `pin`
+    # without exposing any backing memory; verify no memory is exposed.
+    try:
+        arr = np.asarray(pin)
+    except InvalidInputError:
+        pass
+    else:
+        assert arr.ndim == 0
+        assert arr.shape == ()
+        assert arr.dtype == np.dtype("O")
+        assert arr.item() is pin
+        assert pin.export_count == 0
+        del arr
     with pytest.raises(InvalidInputError):
         stream.copy_h2d_async(pin, dev)
 
