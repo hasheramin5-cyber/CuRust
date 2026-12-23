@@ -286,6 +286,38 @@ extern "C" {
         layout: *const CurustTypeLayout,
     ) -> CurustRawStatus;
 
+    pub fn curust_stream_copy_h2d_async(
+        stream: *mut CurustStream,
+        src: *const CurustPinnedBuffer,
+        dst: *mut CurustDeviceBuffer,
+        len_elements: usize,
+        done_event: *mut CurustEvent,
+    ) -> CurustRawStatus;
+
+    pub fn curust_stream_copy_d2h_async(
+        stream: *mut CurustStream,
+        src: *const CurustDeviceBuffer,
+        dst: *mut CurustPinnedBuffer,
+        len_elements: usize,
+        done_event: *mut CurustEvent,
+    ) -> CurustRawStatus;
+
+    pub fn curust_context_copy_h2d_async(
+        ctx: *mut CurustContext,
+        src: *const CurustPinnedBuffer,
+        dst: *mut CurustDeviceBuffer,
+        len_elements: usize,
+        done_event: *mut CurustEvent,
+    ) -> CurustRawStatus;
+
+    pub fn curust_context_copy_d2h_async(
+        ctx: *mut CurustContext,
+        src: *const CurustDeviceBuffer,
+        dst: *mut CurustPinnedBuffer,
+        len_elements: usize,
+        done_event: *mut CurustEvent,
+    ) -> CurustRawStatus;
+
     pub fn curust_pinned_alloc(
         device_id: i32,
         len_elements: usize,
