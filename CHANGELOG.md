@@ -1,0 +1,40 @@
+# Changelog
+
+All notable changes to CuRust are documented in this file.
+
+The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [0.2.0] - 2026-12-23 (Prerelease — GPU runtime unverified)
+
+### Added
+- Phase 0 baseline documentation: `AGENTS.md`, `docs/UPGRADE_STATUS.md`, and raw CPU baseline Criterion output in `docs/benchmarks/baseline.md`.
+- Checked byte-size helper (`checked_byte_size`), device ownership validation (`validate_device_match`), device launch limits (`DeviceLaunchLimits`, `MAX_GRID_SIZE_X`, `validate_launch_config_for_device`), and explicit GPU test gating (`check_cuda_test_requirement`, `is_env_flag_truthy`).
+- Dependency-free C++ bridge unit test suite (`native/bridge/tests/bridge_tests.cpp`) executed via CTest locally and in CI.
+- Phase 1 memory model (`docs/memory-model.md`): `DType` (`F32 = 1`, `F64 = 2`, `I32 = 3`, `I64 = 4`, `Custom = 100`, `0` reserved invalid), sealed `NumericElement` (`f32`, `f64`, `i32`, `i64`), `DeviceCopy` (`bytemuck::Pod + Zeroable + Send + Sync + 'static`), `as_device_bytes` / `as_device_bytes_mut`, `FieldLayout`, `TypeLayout`, `validate_kernel_dtype`, `validate_type_layout`, `validate_layout_match`, `validate_type_layout_ffi`, and compile-time `assert_device_layout!`.
+- Phase 2 ownership and RAII wrappers (`!Copy`, `!Clone`, `Send`) in native and CPU-stub modes: `DeviceBuffer<T>`, `PinnedBuffer<T>` (zero-initialized on allocation), `CudaStream`, and `CudaEvent`, plus typed allocation/copy and stream/event helpers on `CudaContext`.
+- Exception-safe `std::unique_ptr` rollback on all native C++ `create`/`alloc` paths so partial construction does not leak handles.
+- Cross-language `static_assert` and Rust `offset_of!` layout verification for `CurustStatus`, `CurustDType`, `CurustDeviceInfo`, `CurustLaunchConfig`, `CurustFieldLayout`, `CurustTypeLayout`, and `CurustSampleParticle`.
+
+### Changed
+- **C ABI version bumped from `1` to `2` (`CURUST_ABI_VERSION`)**: added `max_grid_dim_x` to `CurustDeviceInfo` (288 bytes, align 8) and added opaque handle APIs for generic typed device buffers, pinned host buffers, non-blocking streams, and events. Existing public Rust APIs (`Executor`, `ComputeBackend`, `axpy`, `vector_add`, `f32` `CudaDeviceBuffer`) remain compatible.
+- `curust_buffer_copy_from_host` now synchronizes the context stream before returning so borrowed Rust host slices cannot be accessed after return.
+- Rust `extern "C"` declarations receive raw `i32` (`CurustRawStatus`) and convert via `CurustStatus::try_from` to prevent UB on unknown status codes.
+- GPU tests print explicit `SKIPPED [...]` messages when no CUDA device is available and fail when `CURUST_REQUIRE_CUDA=1`.
+- Added `bytemuck = { version = "1", features = ["derive"] }` to workspace dependencies (`Cargo.lock` committed).
+
+### Fixed
+- Checked integer multiplication for buffer byte sizes on both Rust and C++ sides.
+- Device ID ownership checks on copies, launches, stream waits, event records, and event timing.
+- `grid_size` and `block_size` validation against device limits and overflow-safe auto grid-size calculation in `native/cuda/kernels/vector_ops.cu`.
+- Legacy `f32` copy and kernel entry points reject non-`f32` typed buffers.
+
+### Verification Status
+- Verified in CPU-only mode (`CURUST_ENABLE_CUDA=OFF`): `cargo fmt`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace -- --nocapture` (including 3/3 `compile_fail` doctests), `CURUST_REQUIRE_CUDA=1` failure gate (exit 101), CMake CPU-stub build, and CTest `curust_bridge_tests`.
+- **GPU runtime unverified**: no NVIDIA GPU or CUDA Toolkit is present locally or in CI.
+
+## [0.1.0] - 2026-12-07
+
+### Added
+- Initial modular workspace (`curust-core`, `curust-cpu-backend`, `curust-cuda-backend`, `curust-sdk`).
+- Pure-Rust CPU backend and C++/CUDA bridge for `f32` `axpy` and `vector_add`.
+- Separated-phase Criterion benchmark harness, integration/parity tests, and CPU-only GitHub Actions CI.
