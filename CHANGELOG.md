@@ -4,6 +4,29 @@ All notable changes to CuRust are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.7.0] - 2026-12-23 (Prerelease — CUDA Python wheel GPU runtime unverified)
+
+### Added
+- New crate `crates/python` (`curust-python`) and root `pyproject.toml` (PyO3 `0.24` + `maturin`), building cleanly via `pip install .` with no CUDA toolkit required (`CURUST_ENABLE_CUDA=OFF`) and supporting opt-in CUDA builds (`CURUST_ENABLE_CUDA=ON`).
+- PEP 3118 buffer-protocol interoperability (`AcquiredBuffer`, `Tensor`, `PinnedBuffer`): native-endian format checks (`f32`, `f64`, `i32`, `i64`), alignment/stride/rank checks, mutable internal-overlap rejection, and disjoint byte-span validation before constructing Rust slices or views.
+- Zero-copy mutable NumPy/`memoryview` views over `Tensor` and `PinnedBuffer` (when not in flight); explicit copies via `Tensor.from_buffer`/`Tensor.from_numpy` and `PinnedBuffer.from_buffer`.
+- Ownership-transfer async CUDA transfers in Python (`CudaStream.copy_h2d_async`, `copy_d2h_async`, `PendingTransfer.wait`): rejects active views, moves Rust handles out while in flight, restores them on `wait()` or submission error, and synchronizes before freeing if dropped unwaited.
+- GIL release (`py.allow_threads`) during `Executor.axpy`, `Executor.vector_add`, `PendingTransfer.wait`, and `CudaStream.synchronize`.
+- Python exception hierarchy under `curust.CuRustError` (`InvalidInputError`, `LengthMismatchError`, `BackendUnavailableError`, `CudaRuntimeError`, `OutOfMemoryError`, `FfiError`, `UnsupportedError`), type stubs (`__init__.pyi`), and PEP 561 `py.typed`.
+- 37-test `pytest` suite (`crates/python/tests/test_curust.py`), runnable example (`examples/python_hybrid_ops.py`), and `python-wheel-cpu` GitHub Actions CI job.
+- Recorded Phase 7 gate verification on NVIDIA Tesla T4 (CUDA 13.0, commit `dd6a8c9`) in `docs/UPGRADE_STATUS.md`, `docs/performance.md`, and `README.md`.
+
+### Fixed
+- Wrapped `PyPinnedBuffer`, `PyDeviceBuffer`, `PyPendingTransfer`, and `PyCudaStream` inner handles in `std::sync::Mutex` so they are genuinely `Send + Sync` when wrapping raw CUDA pointers (caught by `CUDA Compile-Only`).
+- Pinned Python `3.12` in the `rust-cpu` CI job (runner default `3.14` exceeds PyO3 `0.24`'s maximum supported `3.13`).
+- Updated `.gitignore` for Python cache artifacts and untracked `.pyc`.
+
+### Verification Status
+- **Rust GPU tests (Tesla T4, CUDA 13.0, commit `dd6a8c9`)**: `CURUST_REQUIRE_CUDA=1 cargo test --workspace` exited `0` (one test skipped: requires 2 GPUs). `compute-sanitizer --tool memcheck` with leak check (`--report-api-errors no`): `0` errors, `0` leaks on `cuda-backend`, `sdk`, `cpu_gpu_parity`, and `hybrid_execution` binaries (`core` and `cpu-backend` exited `255` with no error summary; CPU-only crates).
+- **CI (PR #15)**: all 6/6 jobs passed (`Rust CPU Build & Tests`, `Native CMake CPU-Stub Build`, `Native CMake ASan/UBSan Tests`, `Miri Undefined Behavior Check (CPU Crates)`, `Python Wheel Build & Tests (CPU-Only)`, and `CUDA Compile-Only (No GPU Runtime)`).
+- **Local (Windows 11, MSVC 2022, Python 3.12.10, `CURUST_ENABLE_CUDA=OFF`)**: `fmt`, `clippy -D warnings`, workspace tests, CMake + CTest, `pip install .`, `pytest` (`37 passed`), and `examples/python_hybrid_ops.py`.
+- **Still unverified**: `racecheck`, `initcheck`, `synccheck`, GPU benchmarks, multi-GPU tests, multi-stream hardware overlap, and **CUDA Python wheel runtime execution**.
+
 ## [0.6.0] - 2026-12-23 (Prerelease — GPU runtime unverified)
 
 ### Added
