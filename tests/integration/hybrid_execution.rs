@@ -1,7 +1,24 @@
+use curust_core::{check_cuda_test_requirement, is_env_flag_truthy, CudaTestRequirement};
 use curust_sdk::{
-    is_cuda_available, BackendKind, BackendPreference, CuRustError, CudaBackend, Executor,
-    ExecutorConfig, LaunchConfig,
+    device_count, is_cuda_available, BackendKind, BackendPreference, CuRustError, CudaBackend,
+    CudaContext, Executor, ExecutorConfig, LaunchConfig,
 };
+
+fn require_or_skip_cuda(test_name: &str) -> bool {
+    let require_cuda = std::env::var("CURUST_REQUIRE_CUDA")
+        .map(|v| is_env_flag_truthy(&v))
+        .unwrap_or(false);
+    match check_cuda_test_requirement(is_cuda_available(), require_cuda, test_name) {
+        Ok(CudaTestRequirement::Run) => true,
+        Ok(CudaTestRequirement::Skip) => {
+            eprintln!(
+                "SKIPPED [{test_name}]: no CUDA device available (set CURUST_REQUIRE_CUDA=1 to fail instead of skip)"
+            );
+            false
+        }
+        Err(err) => panic!("{err}"),
+    }
+}
 
 #[test]
 fn hybrid_auto_dispatch_executes_axpy_and_vector_add() {
@@ -47,6 +64,16 @@ fn validation_rejects_mismatched_lengths_and_bad_launch_config() {
     };
     let res = Executor::with_config(bad_cfg);
     assert!(res.is_err());
+
+    let bad_grid_cfg = ExecutorConfig {
+        preference: BackendPreference::Cuda,
+        device_id: 0,
+        launch_config: LaunchConfig {
+            block_size: 256,
+            grid_size: u32::MAX,
+        },
+    };
+    assert!(Executor::with_config(bad_grid_cfg).is_err());
 }
 
 #[test]
@@ -59,19 +86,68 @@ fn repeated_resource_lifecycle_completes_cleanly() {
         assert_eq!(y, [5.5, 7.0, 8.5, 10.0]);
     }
 
-    if is_cuda_available() {
-        for _ in 0..4 {
-            let cuda = CudaBackend::new(0).expect("CUDA device 0 should initialize");
-            cuda.with_context(|ctx| {
-                let mut buf = ctx.alloc_buffer(512)?;
-                let host_in = vec![3.0_f32; 512];
-                let mut host_out = vec![0.0_f32; 512];
-                ctx.copy_from_host(&mut buf, &host_in)?;
-                ctx.copy_to_host(&buf, &mut host_out)?;
-                assert_eq!(host_in, host_out);
-                Ok(())
-            })
-            .unwrap();
-        }
+    if !require_or_skip_cuda("repeated_resource_lifecycle_completes_cleanly") {
+        return;
     }
+
+    for _ in 0..4 {
+        let cuda = CudaBackend::new(0).expect("CUDA device 0 should initialize");
+        cuda.with_context(|ctx| {
+            let mut buf = ctx.alloc_buffer(512)?;
+            let host_in = vec![3.0_f32; 512];
+            let mut host_out = vec![0.0_f32; 512];
+            ctx.copy_from_host(&mut buf, &host_in)?;
+            ctx.copy_to_host(&buf, &mut host_out)?;
+            assert_eq!(host_in, host_out);
+            Ok(())
+        })
+        .unwrap();
+    }
+}
+
+#[test]
+fn copy_from_host_is_safe_with_immediate_mutation_and_drop() {
+    if !require_or_skip_cuda("copy_from_host_is_safe_with_immediate_mutation_and_drop") {
+        return;
+    }
+
+    let cuda = CudaBackend::new(0).expect("CUDA device 0 should initialize");
+    cuda.with_context(|ctx| {
+        let n = 1024;
+        let mut buf = ctx.alloc_buffer(n)?;
+        let expected: Vec<f32> = (0..n).map(|i| i as f32 * 0.5).collect();
+        {
+            let mut temp = expected.clone();
+            ctx.copy_from_host(&mut buf, &temp)?;
+            temp.fill(-999.0);
+        }
+        let mut out = vec![0.0_f32; n];
+        ctx.copy_to_host(&buf, &mut out)?;
+        assert_eq!(out, expected);
+        Ok(())
+    })
+    .unwrap();
+}
+
+#[test]
+fn cross_device_buffer_mismatch_is_rejected() {
+    if !require_or_skip_cuda("cross_device_buffer_mismatch_is_rejected") {
+        return;
+    }
+    let count = device_count().unwrap_or(0);
+    if count < 2 {
+        eprintln!(
+            "SKIPPED [cross_device_buffer_mismatch_is_rejected]: requires at least 2 CUDA devices (found {count})"
+        );
+        return;
+    }
+
+    let mut ctx0 = CudaContext::new(0).expect("device 0 context");
+    let mut ctx1 = CudaContext::new(1).expect("device 1 context");
+    let mut buf1 = ctx1.alloc_buffer(64).expect("device 1 buffer");
+    let host = vec![1.0_f32; 64];
+    assert!(matches!(
+        ctx0.copy_from_host(&mut buf1, &host),
+        Err(CuRustError::InvalidInput(_))
+    ));
 }

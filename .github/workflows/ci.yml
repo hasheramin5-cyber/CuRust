@@ -35,6 +35,8 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - name: Configure CMake (CUDA OFF)
-        run: cmake -S . -B build -DCURUST_ENABLE_CUDA=OFF
+        run: cmake -S . -B build -DCURUST_ENABLE_CUDA=OFF -DCURUST_BUILD_TESTS=ON
       - name: Build CMake target
         run: cmake --build build --parallel
+      - name: Run C++ bridge tests
+        run: ctest --test-dir build --output-on-failure

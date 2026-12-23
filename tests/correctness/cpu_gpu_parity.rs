@@ -1,3 +1,4 @@
+use curust_core::{check_cuda_test_requirement, is_env_flag_truthy, CudaTestRequirement};
 use curust_sdk::{is_cuda_available, BackendPreference, ComputeBackend, CpuBackend, Executor};
 
 const TEST_SIZES: &[usize] = &[0, 1, 7, 255, 256, 257, 4096, 65_537];
@@ -8,10 +9,27 @@ fn generate_inputs(n: usize) -> (Vec<f32>, Vec<f32>) {
     (a, b)
 }
 
+fn require_or_skip_cuda(test_name: &str) -> bool {
+    let require_cuda = std::env::var("CURUST_REQUIRE_CUDA")
+        .map(|v| is_env_flag_truthy(&v))
+        .unwrap_or(false);
+    match check_cuda_test_requirement(is_cuda_available(), require_cuda, test_name) {
+        Ok(CudaTestRequirement::Run) => true,
+        Ok(CudaTestRequirement::Skip) => {
+            eprintln!(
+                "SKIPPED [{test_name}]: no CUDA device available (set CURUST_REQUIRE_CUDA=1 to fail instead of skip)"
+            );
+            false
+        }
+        Err(err) => panic!("{err}"),
+    }
+}
+
 #[test]
 fn cpu_and_cuda_axpy_outputs_match() {
     let cpu = CpuBackend::new();
-    let cuda_exec = if is_cuda_available() {
+    let run_gpu = require_or_skip_cuda("cpu_and_cuda_axpy_outputs_match");
+    let cuda_exec = if run_gpu {
         Some(Executor::new(BackendPreference::Cuda).expect("CUDA backend should initialize"))
     } else {
         None
@@ -39,7 +57,8 @@ fn cpu_and_cuda_axpy_outputs_match() {
 #[test]
 fn cpu_and_cuda_vector_add_outputs_match() {
     let cpu = CpuBackend::new();
-    let cuda_exec = if is_cuda_available() {
+    let run_gpu = require_or_skip_cuda("cpu_and_cuda_vector_add_outputs_match");
+    let cuda_exec = if run_gpu {
         Some(Executor::new(BackendPreference::Cuda).expect("CUDA backend should initialize"))
     } else {
         None
