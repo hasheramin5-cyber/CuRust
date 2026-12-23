@@ -2711,6 +2711,70 @@ mod stub_impl {
                 device: src,
             })
         }
+
+        pub fn copy_from_host_typed<T: DeviceCopy>(
+            &mut self,
+            _dst: &mut DeviceBuffer<T>,
+            _src: &[T],
+        ) -> Result<()> {
+            Err(unavailable_err())
+        }
+
+        pub fn copy_to_host_typed<T: DeviceCopy>(
+            &mut self,
+            _src: &DeviceBuffer<T>,
+            _dst: &mut [T],
+        ) -> Result<()> {
+            Err(unavailable_err())
+        }
+
+        pub fn launch_axpy_typed<T: NumericElement>(
+            &mut self,
+            _alpha: T,
+            _x: &DeviceBuffer<T>,
+            _y: &mut DeviceBuffer<T>,
+            _len: usize,
+            _config: LaunchConfig,
+        ) -> Result<()> {
+            Err(unavailable_err())
+        }
+
+        pub fn launch_vector_add_typed<T: NumericElement>(
+            &mut self,
+            _a: &DeviceBuffer<T>,
+            _b: &DeviceBuffer<T>,
+            _out: &mut DeviceBuffer<T>,
+            _len: usize,
+            _config: LaunchConfig,
+        ) -> Result<()> {
+            Err(unavailable_err())
+        }
+
+        pub fn launch_tensor_axpy<T: NumericElement>(
+            &mut self,
+            _alpha: T,
+            _x: &DeviceBuffer<T>,
+            _x_layout: &TensorLayout,
+            _y: &mut DeviceBuffer<T>,
+            _y_layout: &TensorLayout,
+            _config: LaunchConfig,
+        ) -> Result<()> {
+            Err(unavailable_err())
+        }
+
+        #[allow(clippy::too_many_arguments)]
+        pub fn launch_tensor_add<T: NumericElement>(
+            &mut self,
+            _a: &DeviceBuffer<T>,
+            _a_layout: &TensorLayout,
+            _b: &DeviceBuffer<T>,
+            _b_layout: &TensorLayout,
+            _out: &mut DeviceBuffer<T>,
+            _out_layout: &TensorLayout,
+            _config: LaunchConfig,
+        ) -> Result<()> {
+            Err(unavailable_err())
+        }
     }
 
     pub struct CudaEvent {

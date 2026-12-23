@@ -148,18 +148,22 @@ impl sealed::Sealed for f32 {}
 impl NumericElement for f32 {
     const DTYPE: DType = DType::F32;
 
+    #[inline]
     fn add_op(self, rhs: Self) -> Self {
         self + rhs
     }
 
+    #[inline]
     fn mul_add_op(self, x: Self, y: Self) -> Self {
         self.mul_add(x, y)
     }
 
+    #[inline]
     fn to_raw_bits(self) -> u64 {
         u64::from(self.to_bits())
     }
 
+    #[inline]
     fn from_raw_bits(bits: u64) -> Self {
         Self::from_bits(bits as u32)
     }
@@ -169,18 +173,22 @@ impl sealed::Sealed for f64 {}
 impl NumericElement for f64 {
     const DTYPE: DType = DType::F64;
 
+    #[inline]
     fn add_op(self, rhs: Self) -> Self {
         self + rhs
     }
 
+    #[inline]
     fn mul_add_op(self, x: Self, y: Self) -> Self {
         self.mul_add(x, y)
     }
 
+    #[inline]
     fn to_raw_bits(self) -> u64 {
         self.to_bits()
     }
 
+    #[inline]
     fn from_raw_bits(bits: u64) -> Self {
         Self::from_bits(bits)
     }
@@ -190,18 +198,22 @@ impl sealed::Sealed for i32 {}
 impl NumericElement for i32 {
     const DTYPE: DType = DType::I32;
 
+    #[inline]
     fn add_op(self, rhs: Self) -> Self {
         self.wrapping_add(rhs)
     }
 
+    #[inline]
     fn mul_add_op(self, x: Self, y: Self) -> Self {
         self.wrapping_mul(x).wrapping_add(y)
     }
 
+    #[inline]
     fn to_raw_bits(self) -> u64 {
         u64::from(self as u32)
     }
 
+    #[inline]
     fn from_raw_bits(bits: u64) -> Self {
         (bits as u32) as Self
     }
@@ -211,18 +223,22 @@ impl sealed::Sealed for i64 {}
 impl NumericElement for i64 {
     const DTYPE: DType = DType::I64;
 
+    #[inline]
     fn add_op(self, rhs: Self) -> Self {
         self.wrapping_add(rhs)
     }
 
+    #[inline]
     fn mul_add_op(self, x: Self, y: Self) -> Self {
         self.wrapping_mul(x).wrapping_add(y)
     }
 
+    #[inline]
     fn to_raw_bits(self) -> u64 {
         self as u64
     }
 
+    #[inline]
     fn from_raw_bits(bits: u64) -> Self {
         bits as Self
     }
