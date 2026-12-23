@@ -32,3 +32,7 @@ harness = false
 [[example]]
 name = "hybrid_vector_ops"
 path = "../../examples/hybrid_vector_ops.rs"
+
+[[example]]
+name = "typed_strided_tensors"
+path = "../../examples/typed_strided_tensors.rs"

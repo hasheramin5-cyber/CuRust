@@ -6,14 +6,14 @@ Thank you for your interest in contributing to CuRust. Contributors do not need 
 
 CuRust is organized into four Rust workspace crates and two native layers:
 
-- `crates/core` (`curust-core`): Backend-independent traits, error types, `LaunchConfig`, and validation.
-- `crates/cpu-backend` (`curust-cpu-backend`): Pure-Rust CPU fallback implementation.
-- `crates/cuda-backend` (`curust-cuda-backend`): `build.rs` CMake orchestration, `#[repr(C)]` FFI bindings, and safe RAII wrappers (`CudaContext`, `CudaDeviceBuffer`, `CudaBackend`).
-- `crates/sdk` (`curust-sdk`): Public `Executor` API and workspace integration/parity/benchmark wiring.
-- `native/bridge`: C ABI header (`curust_ffi.h`) and C++ CUDA resource-management bridge (`curust_bridge.cpp`).
-- `native/cuda`: CUDA kernel headers and `vector_ops.cu`.
+- `crates/core` (`curust-core`): Backend-independent traits, error types, `DType`, sealed `NumericElement`, `DeviceCopy`, `TypeLayout`, N-D `TensorLayout`/`HostTensor`/`TensorView`/`TensorViewMut`, `LaunchConfig`, and validation.
+- `crates/cpu-backend` (`curust-cpu-backend`): Pure-Rust CPU fallback implementation (`f32`/`f64`/`i32`/`i64` slices and strided tensors).
+- `crates/cuda-backend` (`curust-cuda-backend`): `build.rs` CMake orchestration, `#[repr(C)]` FFI bindings (ABI v2), lock-free `StreamPool` and `DeviceBufferPool` (`pool.rs`), and safe RAII wrappers (`CudaContext`, `CudaDeviceBuffer`, `DeviceBuffer<T>`, `PinnedBuffer<T>`, `PendingTransfer<T>`, `EventGuardedBuffer<T>`, `CudaStream`, `CudaEvent`, `CudaBackend`).
+- `crates/sdk` (`curust-sdk`): Public `Executor` API and workspace integration/parity/benchmark/example wiring.
+- `native/bridge`: C ABI header (`curust_ffi.h`, v2), C++ CUDA resource-management bridge (`curust_bridge.cpp`), and dependency-free CTest suite (`native/bridge/tests/bridge_tests.cpp`).
+- `native/cuda`: CUDA kernel headers and explicitly instantiated templated `vector_ops.cu` (`float`, `double`, `int32_t`, `int64_t`, contiguous and strided).
 
-See [docs/architecture.md](docs/architecture.md) and [docs/ffi.md](docs/ffi.md) before modifying cross-language interfaces.
+See [AGENTS.md](AGENTS.md), [docs/architecture.md](docs/architecture.md), [docs/memory-model.md](docs/memory-model.md), and [docs/ffi.md](docs/ffi.md) before modifying cross-language interfaces.
 
 ## Development Prerequisites
 
@@ -39,12 +39,19 @@ cargo clippy --workspace --all-targets -- -D warnings
 CURUST_ENABLE_CUDA=OFF cargo test --workspace
 ```
 
-To verify the standalone CMake CPU-stub build:
+To verify the standalone CMake CPU-stub build and C++ bridge unit tests:
 
 ```bash
-cmake -S . -B build -DCURUST_ENABLE_CUDA=OFF
+cmake -S . -B build -DCURUST_ENABLE_CUDA=OFF -DCURUST_BUILD_TESTS=ON
 cmake --build build --parallel
+ctest --test-dir build --output-on-failure
 ```
+
+GitHub Actions (`.github/workflows/ci.yml`) also runs:
+
+- `cmake-asan-ubsan`: `curust_bridge_tests` compiled with AddressSanitizer and UndefinedBehaviorSanitizer.
+- `miri-check`: `cargo miri test -p curust-core -p curust-cpu-backend -p curust-cuda-backend --lib` (CPU-only mode).
+- `cuda-compile-only`: native CUDA 12.4 compilation, `ctest`, `cargo clippy --workspace --all-targets -- -D warnings`, and `cargo test --workspace --no-run` (no GPU runtime).
 
 ## Native CUDA Change Requirements
 

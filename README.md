@@ -16,12 +16,13 @@ CuRust separates public Rust interfaces, backend-independent contracts, CPU fall
 
 ## Key Capabilities
 
-- **Safe Rust Public API (`curust-sdk`)**: Unified `Executor` and `ExecutorConfig` for hybrid CPU/GPU dispatch.
-- **Backend-Independent Contracts (`curust-core`)**: Trait-based `ComputeBackend` abstraction, input validation, `LaunchConfig`, and structured `CuRustError` reporting.
+- **Safe Rust Public API (`curust-sdk`)**: Unified `Executor` and `ExecutorConfig` for hybrid CPU/GPU dispatch (`axpy`, `vector_add`, `axpy_typed`, `vector_add_typed`, `tensor_axpy`, `tensor_add`).
+- **Backend-Independent Contracts (`curust-core`)**: Trait-based `ComputeBackend` abstraction, `DType`, sealed `NumericElement` (`f32`, `f64`, `i32`, `i64`), `DeviceCopy` (`bytemuck::Pod + Zeroable`), `TypeLayout`/`FieldLayout`, `assert_device_layout!`, N-D `TensorLayout`/`HostTensor`/`TensorView`/`TensorViewMut`, input validation, `LaunchConfig`, and structured `CuRustError` reporting.
 - **Zero-Dependency CPU Fallback (`curust-cpu-backend`)**: Pure-Rust CPU backend that builds and passes tests without an NVIDIA GPU or CUDA toolkit.
-- **Minimal C ABI & C++ Bridge (`native/bridge`)**: Opaque handles (`CurustContext`, `CurustDeviceBuffer`), `#[repr(C)]` descriptors, explicit teardown, and C++ exception containment.
-- **Coalesced CUDA Kernels (`native/cuda`)**: Grid-stride `axpy` and `vector_add` kernels with configurable block/grid geometry and SM architecture targets.
-- **Separated Benchmark Harness**: Criterion benchmarks isolating initialization, host-to-device transfer, kernel launch, synchronization, and device-to-host transfer.
+- **ABI v2 C Interface & C++ Bridge (`native/bridge`)**: Opaque handles (`CurustContext`, `CurustDeviceBuffer`, `CurustPinnedBuffer`, `CurustStream`, `CurustEvent`), `#[repr(C)]` descriptors (`CurustScalar`, `CurustStridedTensorDesc`, `CurustTypeLayout`), checked size/bounds validation, `std::unique_ptr` rollback, C++ exception containment, and dependency-free CTest tests (`curust_bridge_tests`).
+- **Typed & Strided CUDA Kernels (`native/cuda`)**: Explicitly instantiated templated contiguous and strided `axpy`/`vector_add` kernels for `float`, `double`, `int32_t`, and `int64_t` (unsigned wrapping integer math, `fma`/`fmaf`).
+- **Pinned Memory & Concurrent Stream Pool (`curust-cuda-backend`)**: Ownership-transfer `PendingTransfer<T>` for async pinned H2D/D2H, lock-free `StreamPool` with poisoned-stream replacement, `EventGuardedBuffer<T>` cross-stream handoff, and bucketed `DeviceBufferPool`.
+- **Separated Benchmark Harness**: Criterion benchmarks isolating CPU baselines (`cpu_compute`, `cpu_typed_compute`, `cpu_strided_tensor`) and GPU-gated phases (`cuda_initialization`, `cuda_separated_phases`, `cuda_async_pinned`).
 
 ## Architecture
 
@@ -48,20 +49,20 @@ CuRust/
 ├── CMakeLists.txt              # Top-level native C++/CUDA CMake configuration
 ├── LICENSE                     # MIT License
 ├── crates/
-│   ├── core/                   # ComputeBackend trait, errors, LaunchConfig, validation
-│   ├── cpu-backend/            # Pure-Rust CPU implementation
-│   ├── cuda-backend/           # build.rs, #[repr(C)] FFI, CudaContext/CudaDeviceBuffer
+│   ├── core/                   # ComputeBackend, DType, NumericElement, DeviceCopy, TensorLayout
+│   ├── cpu-backend/            # Pure-Rust CPU implementation (f32/f64/i32/i64 & strided tensors)
+│   ├── cuda-backend/           # build.rs, ABI v2 FFI, StreamPool, DeviceBufferPool, RAII handles
 │   └── sdk/                    # Public Executor API and workspace test/bench/example wiring
 ├── native/
-│   ├── bridge/                 # C ABI header and C++ CUDA resource-management bridge
-│   └── cuda/                   # CUDA kernel headers and vector_ops.cu
+│   ├── bridge/                 # C ABI v2 header, C++ bridge, and CTest bridge_tests.cpp
+│   └── cuda/                   # CUDA kernel headers and templated vector_ops.cu
 ├── tests/
-│   ├── integration/            # Hybrid dispatch, validation, and lifecycle tests
-│   └── correctness/            # CPU vs. CUDA output parity tests
+│   ├── integration/            # Hybrid dispatch, lifecycle, layout, async, and stress tests
+│   └── correctness/            # CPU vs. CUDA parity, special values, and strided property tests
 ├── benches/compute_bench.rs    # Separated-phase Criterion benchmarks
-├── examples/                   # Example binary (hybrid_vector_ops.rs)
+├── examples/                   # hybrid_vector_ops.rs and typed_strided_tensors.rs
 ├── scripts/                    # Build/test helper scripts (PowerShell and Bash)
-└── docs/                       # Architecture, FFI contract, and performance methodology
+└── docs/                       # Architecture, FFI, memory model, benchmarks, and upgrade status
 ```
 
 ## System Requirements
@@ -140,18 +141,37 @@ fn main() -> curust_sdk::Result<()> {
 }
 ```
 
-Run the included example:
+Run the included examples:
 
 ```bash
 cargo run -p curust-sdk --example hybrid_vector_ops
+cargo run -p curust-sdk --example typed_strided_tensors
 ```
 
 ## Available Operations
 
-`ComputeBackend` and `Executor` currently expose two `f32` vector primitives:
+`ComputeBackend` and `Executor` expose contiguous and strided operations over `f32`, `f64`, `i32`, and `i64`:
 
-- **`axpy(alpha: f32, x: &[f32], y: &mut [f32])`**: Computes `y[i] = alpha * x[i] + y[i]` (using `f32::mul_add` on CPU and `fmaf` on CUDA).
+- **`axpy(alpha: f32, x: &[f32], y: &mut [f32])`**: Computes `y[i] = alpha * x[i] + y[i]` (`f32::mul_add` on CPU, `fmaf` on CUDA).
 - **`vector_add(a: &[f32], b: &[f32], out: &mut [f32])`**: Computes `out[i] = a[i] + b[i]`.
+- **`axpy_typed<T: NumericElement>(alpha: T, x: &[T], y: &mut [T])`**: Typed contiguous AXPY (`mul_add` for floats, wrapping arithmetic for signed integers).
+- **`vector_add_typed<T: NumericElement>(a: &[T], b: &[T], out: &mut [T])`**: Typed contiguous addition (IEEE-754 for floats, wrapping arithmetic for signed integers).
+- **`tensor_axpy<T: NumericElement>(alpha: T, x: &TensorView<T>, y: &mut TensorViewMut<T>)`**: N-D strided tensor AXPY (up to rank 8, no broadcasting, mutable overlap rejected).
+- **`tensor_add<T: NumericElement>(a: &TensorView<T>, b: &TensorView<T>, out: &mut TensorViewMut<T>)`**: N-D strided tensor addition (up to rank 8, no broadcasting, mutable overlap rejected).
+
+## Supported Hardware / CUDA / OS Matrix
+
+| Target | Mode | Status | Notes |
+|---|---|---|---|
+| Linux x86_64 (GitHub Actions) | CPU-only (`CURUST_ENABLE_CUDA=OFF`) | Tested | `cargo fmt`, `clippy -D warnings`, `cargo test --workspace`, CMake + CTest |
+| Linux x86_64 (GitHub Actions) | CMake ASan + UBSan | Tested | `curust_bridge_tests` under AddressSanitizer and UndefinedBehaviorSanitizer |
+| Linux x86_64 (GitHub Actions) | Miri (CPU crates) | Tested | `curust-core`, `curust-cpu-backend`, `curust-cuda-backend --lib` |
+| Linux x86_64 (GitHub Actions) | CUDA 12.4 compile-only (`SM 75;80;86;89`) | Tested (compile-only) | `nvcc` build, `ctest`, `clippy`, `cargo test --no-run`; no GPU runtime |
+| Windows x86_64 (MSVC 2022) | CPU-only (`CURUST_ENABLE_CUDA=OFF`) | Tested | `fmt`, `clippy`, `cargo test`, examples, CMake + CTest, Criterion CPU benches |
+| NVIDIA GPU runtime (Linux / Windows) | CUDA execution & parity | Untested | Requires physical NVIDIA GPU; run `CURUST_REQUIRE_CUDA=1 cargo test --workspace` |
+| Multi-stream GPU overlap | Profiling (`nsys`) | Untested | Multiple streams remove host serialization; hardware overlap unmeasured |
+| macOS (CPU-only) | CPU-only | Untested | Expected to build in stub mode; not exercised in CI |
+| CUDA Toolkit < 12.4 | CUDA build | Untested | CI compiles only against `nvidia/cuda:12.4.1-devel-ubuntu22.04` |
 
 ## Backend Selection and Execution Flow
 
@@ -161,7 +181,7 @@ cargo run -p curust-sdk --example hybrid_vector_ops
 - **`BackendPreference::Cpu`**: Always uses `CpuBackend`.
 - **`BackendPreference::Cuda`**: Requires `CudaBackend` and returns `CuRustError::BackendUnavailable` if CUDA is unavailable or disabled.
 
-Across the FFI boundary (`native/bridge/include/curust_ffi.h`), Rust never passes raw heap ownership to C++. `CudaContext` and `CudaDeviceBuffer` wrap opaque native handles with `Drop` cleanup, `CudaBackend` serializes context access via `std::sync::Mutex`, and `curust_bridge.cpp` catches all C++ exceptions before returning `CurustStatus` codes. See [docs/architecture.md](docs/architecture.md) and [docs/ffi.md](docs/ffi.md) for details.
+Across the FFI boundary (`native/bridge/include/curust_ffi.h`, ABI v2), Rust never passes raw heap ownership to C++. `CudaContext`, `CudaDeviceBuffer`, `DeviceBuffer<T>`, `PinnedBuffer<T>`, `CudaStream`, and `CudaEvent` wrap opaque native handles with `Drop` cleanup. `CudaBackend` dispatches work through a lock-free `StreamPool` and bucketed `DeviceBufferPool` (retaining `with_context` for legacy phase benchmarks), while `PendingTransfer<T>` enforces ownership transfer for async pinned H2D/D2H copies. `curust_bridge.cpp` catches all C++ exceptions before returning raw `i32` status codes converted with `CurustStatus::try_from`. See [docs/architecture.md](docs/architecture.md), [docs/memory-model.md](docs/memory-model.md), and [docs/ffi.md](docs/ffi.md) for details.
 
 ## Testing Instructions
 
@@ -187,7 +207,7 @@ Run the Criterion benchmark suite:
 cargo bench -p curust-sdk
 ```
 
-`benches/compute_bench.rs` separates CPU baselines from individual CUDA execution phases (`context_create_destroy`, `h2d_transfer`, `kernel_axpy_launch`, `kernel_axpy_plus_sync`, `d2h_transfer`, and `e2e_axpy`). CUDA benchmark groups are skipped automatically when no CUDA device is available. See [docs/performance.md](docs/performance.md) for methodology details.
+`benches/compute_bench.rs` separates CPU baselines (`cpu_compute`, `cpu_typed_compute`, `cpu_strided_tensor`) from individual CUDA execution phases (`cuda_initialization`, `cuda_separated_phases`, and `cuda_async_pinned`). CUDA benchmark groups are skipped automatically when no CUDA device is available. See [docs/performance.md](docs/performance.md), [docs/benchmarks/baseline.md](docs/benchmarks/baseline.md), and [docs/benchmarks/phase6.md](docs/benchmarks/phase6.md) for methodology and raw CPU results.
 
 ## Configuration and Environment Variables
 
@@ -201,9 +221,10 @@ cargo bench -p curust-sdk
 
 ## Current Implementation Limitations
 
-- Only `f32` `axpy` and `vector_add` kernels are implemented.
-- `CudaContext` uses a single non-blocking CUDA stream guarded by a `Mutex`; multi-stream concurrency and pinned host memory are not yet implemented.
-- Native CUDA runtime execution requires an NVIDIA GPU and has not been verified in CI (GitHub Actions runs CPU-only and CMake stub checks).
+- Native CUDA runtime execution, parity tests, `compute-sanitizer` checks, and multi-stream hardware overlap have **not** been verified on real NVIDIA GPU hardware (CI runs CPU-only, ASan/UBSan, Miri, and CUDA 12.4 compile-only jobs).
+- Supported compute kernel types are limited to `f32`, `f64`, `i32`, and `i64`; custom `DeviceCopy` types support allocation and copy only.
+- Elementwise tensor operations support up to rank 8 and require identical shapes (no broadcasting).
+- Python bindings (Phase 7) are gated on passing real NVIDIA GPU verification tests.
 
 ## Contributing
 
