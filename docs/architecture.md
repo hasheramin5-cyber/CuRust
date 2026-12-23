@@ -25,6 +25,17 @@ Workspace-level `tests/`, `benches/`, and `examples/` targets are wired through 
 - `BackendPreference::Cpu`: Forces `CpuBackend` without touching CUDA.
 - `BackendPreference::Cuda`: Requires `CudaBackend` and returns `CuRustError::BackendUnavailable` if CUDA is missing or disabled.
 
+## Concurrency & Memory Reuse
+
+`CudaBackend` no longer serializes normal kernel and copy execution behind a single `Mutex<CudaContext>`:
+
+- **Stream Pool (`StreamPool` / `StreamLease`)**: Fixed-size pool of non-blocking CUDA streams (`cudaStreamNonBlocking`). The pool mutex is held only while popping/returning leases — never during GPU submission or execution.
+- **Cross-Stream Dependencies (`EventGuardedBuffer<T>`)**: Producers record a `CudaEvent` before handing off a `DeviceBuffer<T>`; consumers call `wait_event` before reading or mutating it.
+- **Per-Stream Error Handling**: Errors are stored per `CurustStream` and cleared on every new call. Streams encountering a CUDA runtime error are marked poisoned and replaced outside the pool mutex when returned.
+- **Device Buffer Pool (`DeviceBufferPool` / `PooledDeviceBuffer`)**: Bucketed cache of reusable device allocations keyed by `(dtype, elem_size, next_pow2_len)` so steady-state operations avoid per-call `cudaMalloc`/`cudaFree` (which can implicitly synchronize the device).
+
+The legacy `CudaBackend::with_context` path remains available for explicit single-context phase benchmarks.
+
 ## Build-Time Adaptation
 
 `crates/cuda-backend/build.rs` inspects `CURUST_ENABLE_CUDA`, `CURUST_REQUIRE_CUDA`, `cmake`, and `nvcc` / `CUDA_PATH`. When CUDA is unavailable and not explicitly required, `curust-cuda-backend` compiles in CPU-only stub mode so CPU-only development and CI environments build without an NVIDIA toolkit.
