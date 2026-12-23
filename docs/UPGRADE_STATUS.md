@@ -19,7 +19,7 @@ Read this file first when resuming work.
 
 | Phase | Title | Status | Verified How | Pending |
 |---|---|---|---|---|
-| 0 | Audit, baseline, and safety fixes | In progress | Baseline `fmt`/`clippy`/`test`, CMake CPU-stub build, and Criterion CPU benchmark recorded in `docs/benchmarks/baseline.md`; fixes (a)–(f) next | Apply fixes (a)–(f), add regression tests + CTest, verify, open PR, wait CI, merge |
+| 0 | Audit, baseline, and safety fixes | Complete (pending PR merge) | Baseline `fmt`/`clippy`/`test`, CMake CPU-stub build, and Criterion CPU benchmark recorded in `docs/benchmarks/baseline.md`. Fixes (a)–(f) verified locally via `cargo fmt`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace -- --nocapture` (with explicit `SKIPPED [...]` lines), direct `cpu_gpu_parity` run with `CURUST_REQUIRE_CUDA=1` (exit 101 as required), and CTest `curust_bridge_tests` (`1/1 passed`). | Open PR, wait for CI, merge to `main`. GPU runtime tests remain unverified locally. |
 | 1 | Memory model and layout | Pending | — | Sealed dtype trait, `bytemuck::Pod + Zeroable` custom structs, layout assertions, `docs/memory-model.md` |
 | 2 | Ownership and FFI | Pending | — | RAII wrappers (stream/event/pinned/buffer/context), generic typed buffers, `CURUST_ABI_VERSION` 2, release `v0.2.0` (`--prerelease`) |
 | 3 | Data types and tensors | Pending | — | `f32`/`f64`/`i32`/`i64` CPU & CUDA kernels, wrapping ints, N-D tensors/views, release `v0.3.0` (`--prerelease`) |
