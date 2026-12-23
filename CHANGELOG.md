@@ -4,6 +4,27 @@ All notable changes to CuRust are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.7.1] - 2026-12-24 (Prerelease — CUDA Python wheel GPU runtime unverified)
+
+### Security
+- Upgraded `pyo3` from `0.24.2` to `0.29.3` (PR #18, superseding Dependabot PR #17), resolving the two RustSec security vulnerabilities fixed in PyO3 `0.29.0` (missing `Sync` bound on `PyCFunction::new_closure` closures, and possible out-of-bounds read in `BoundTupleIterator::nth_back` / `BoundListIterator::nth_back`) and related soundness fixes. Security alerts were not dismissed.
+
+### Changed
+- Migrated `crates/python` per the official PyO3 0.25–0.29 migration guide:
+  - `Python::with_gil` -> `Python::attach` in `crates/python/src/buffer.rs`.
+  - `py.allow_threads` -> `py.detach` in `crates/python/src/lib.rs` and `crates/python/src/pinned.rs`.
+  - Updated `extract_scalar` to PyO3 `0.29`'s two-lifetime `FromPyObject<'a, 'py>` trait with `T::Error: Into<PyErr>`.
+  - Opted into `#[pyclass(name = "DType", frozen, eq, from_py_object)]` in `crates/python/src/tensor.rs`.
+  - Removed the PyO3 `0.24` Python `3.12` workaround pin from `rust-cpu` CI job (now exercises runner default Python `3.14`); kept Python `3.12` in `python-wheel-cpu` and `requires-python = ">=3.9"` in `pyproject.toml`.
+  - Removed unused transitive crates (`indoc`, `memoffset`, `unindent`) from `Cargo.lock`.
+- Strengthened `unsafe` PEP 3118 buffer acquisition in `crates/python/src/buffer.rs`: validated `raw.len >= numel * itemsize`, verified `storage_bytes` and `offset_bytes` fit in `isize::MAX`, and preserved pointer provenance using `byte_sub` instead of integer-to-pointer casting.
+- Preserved `SendPtr<T>` strictly `Send` (not `Sync`) and all `std::sync::Mutex` wrappers around `!Sync` CUDA handles.
+
+### Verification Status
+- All 6/6 GitHub Actions CI jobs passed on PR #18 (`Rust CPU Build & Tests` on default Python `3.14`, `Native CMake CPU-Stub Build`, `Native CMake ASan/UBSan Tests`, `Miri Undefined Behavior Check (CPU Crates)`, `Python Wheel Build & Tests (CPU-Only)` on Python `3.12`, and `CUDA Compile-Only (No GPU Runtime)`).
+- Verified locally on Windows 11 / MSVC 2022 / Python 3.12.10 (`CURUST_ENABLE_CUDA=OFF`): `cargo fmt`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`, CMake CPU-stub + CTest, `pip install --force-reinstall .`, `pytest` (`37 passed`), and `examples/python_hybrid_ops.py`.
+- **CUDA Python wheel GPU runtime unverified** (no local GPU). Prior Tesla T4 (CUDA 13.0) verification applies to commit `dd6a8c9` (`v0.6.0`).
+
 ## [0.7.0] - 2026-12-23 (Prerelease — CUDA Python wheel GPU runtime unverified)
 
 ### Added
