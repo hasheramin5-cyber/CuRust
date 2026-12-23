@@ -1,6 +1,7 @@
 #include "curust_ffi.h"
 #include "curust_bridge_internal.h"
 
+#include <algorithm>
 #include <cstddef>
 #include <cstring>
 #include <exception>
@@ -8,6 +9,7 @@
 #include <memory>
 #include <new>
 #include <string>
+#include <utility>
 
 #if CURUST_HAS_CUDA
 #include <cuda_runtime.h>
@@ -61,6 +63,23 @@ static_assert(offsetof(CurustSampleParticle, x) == 0, "CurustSampleParticle.x of
 static_assert(offsetof(CurustSampleParticle, y) == 4, "CurustSampleParticle.y offset");
 static_assert(offsetof(CurustSampleParticle, mass) == 8, "CurustSampleParticle.mass offset");
 static_assert(offsetof(CurustSampleParticle, id) == 16, "CurustSampleParticle.id offset");
+static_assert(sizeof(CurustScalar) == 16 && alignof(CurustScalar) == 8,
+              "CurustScalar size/align mismatch");
+static_assert(offsetof(CurustScalar, dtype) == 0, "CurustScalar.dtype offset");
+static_assert(offsetof(CurustScalar, reserved) == 4, "CurustScalar.reserved offset");
+static_assert(offsetof(CurustScalar, bits) == 8, "CurustScalar.bits offset");
+static_assert(sizeof(CurustStridedTensorDesc) == 144 && alignof(CurustStridedTensorDesc) == 8,
+              "CurustStridedTensorDesc size/align mismatch");
+static_assert(offsetof(CurustStridedTensorDesc, dtype) == 0,
+              "CurustStridedTensorDesc.dtype offset");
+static_assert(offsetof(CurustStridedTensorDesc, rank) == 4,
+              "CurustStridedTensorDesc.rank offset");
+static_assert(offsetof(CurustStridedTensorDesc, offset) == 8,
+              "CurustStridedTensorDesc.offset offset");
+static_assert(offsetof(CurustStridedTensorDesc, shape) == 16,
+              "CurustStridedTensorDesc.shape offset");
+static_assert(offsetof(CurustStridedTensorDesc, strides) == 80,
+              "CurustStridedTensorDesc.strides offset");
 
 namespace {
 
@@ -128,6 +147,217 @@ bool check_buffer_f32(
     }
     return true;
 }
+
+bool checked_add_u64(uint64_t a, uint64_t b, uint64_t* out) noexcept {
+    if (a > std::numeric_limits<uint64_t>::max() - b) {
+        return false;
+    }
+    *out = a + b;
+    return true;
+}
+
+bool checked_mul_u64(uint64_t a, uint64_t b, uint64_t* out) noexcept {
+    if (a != 0u && b > std::numeric_limits<uint64_t>::max() / a) {
+        return false;
+    }
+    *out = a * b;
+    return true;
+}
+
+uint64_t abs_i64_to_u64(int64_t v) noexcept {
+    return (v < 0) ? (uint64_t{0} - static_cast<uint64_t>(v)) : static_cast<uint64_t>(v);
+}
+
+bool tensor_descs_same_shape(
+    const CurustStridedTensorDesc& a,
+    const CurustStridedTensorDesc& b
+) noexcept {
+    if (a.rank != b.rank) {
+        return false;
+    }
+    for (uint32_t d = 0u; d < a.rank; ++d) {
+        if (a.shape[d] != b.shape[d]) {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool tensor_descs_identical_layout(
+    const CurustStridedTensorDesc& a,
+    const CurustStridedTensorDesc& b
+) noexcept {
+    if (a.rank != b.rank || a.offset != b.offset) {
+        return false;
+    }
+    for (uint32_t d = 0u; d < a.rank; ++d) {
+        if (a.shape[d] != b.shape[d] || a.strides[d] != b.strides[d]) {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool desc_has_internal_overlap(
+    const CurustStridedTensorDesc& desc,
+    uint64_t numel
+) noexcept {
+    if (numel <= 1u) {
+        return false;
+    }
+    std::pair<uint64_t, uint64_t> active[CURUST_MAX_TENSOR_RANK];
+    uint32_t count = 0u;
+    for (uint32_t d = 0u; d < desc.rank; ++d) {
+        if (desc.shape[d] <= 1u) {
+            continue;
+        }
+        if (desc.strides[d] == 0) {
+            return true;
+        }
+        active[count++] = {abs_i64_to_u64(desc.strides[d]), desc.shape[d]};
+    }
+    std::sort(active, active + count, [](const auto& lhs, const auto& rhs) {
+        return lhs.first < rhs.first;
+    });
+    uint64_t max_span = 0u;
+    for (uint32_t i = 0u; i < count; ++i) {
+        const uint64_t abs_stride = active[i].first;
+        const uint64_t dim = active[i].second;
+        if (abs_stride <= max_span) {
+            return true;
+        }
+        uint64_t delta = 0u;
+        if (!checked_mul_u64(dim - 1u, abs_stride, &delta)) {
+            return true;
+        }
+        uint64_t next = 0u;
+        if (!checked_add_u64(max_span, delta, &next)) {
+            return true;
+        }
+        max_span = next;
+    }
+    return false;
+}
+
+CurustStatus validate_strided_desc(
+    CurustContext* ctx,
+    const CurustDeviceBuffer* buf,
+    const CurustStridedTensorDesc* desc,
+    bool require_non_overlapping,
+    uint64_t* out_numel,
+    uint64_t* out_min_idx,
+    uint64_t* out_max_idx
+) noexcept {
+    if (!desc) {
+        return CURUST_STATUS_NULL_POINTER;
+    }
+    const CurustStatus dt_status = curust_validate_kernel_dtype(desc->dtype);
+    if (dt_status != CURUST_STATUS_OK) {
+        set_context_error(ctx, "Unsupported or invalid tensor dtype");
+        return dt_status;
+    }
+    if (desc->dtype != buf->dtype || buf->elem_size != curust_dtype_size(desc->dtype)) {
+        set_context_error(ctx, "Tensor descriptor dtype/size does not match device buffer");
+        return CURUST_STATUS_INVALID_ARGUMENT;
+    }
+    if (desc->rank > CURUST_MAX_TENSOR_RANK) {
+        set_context_error(ctx, "Tensor rank exceeds CURUST_MAX_TENSOR_RANK");
+        return CURUST_STATUS_INVALID_ARGUMENT;
+    }
+
+    uint64_t numel = 1u;
+    for (uint32_t d = 0u; d < desc->rank; ++d) {
+        uint64_t next = 0u;
+        if (!checked_mul_u64(numel, desc->shape[d], &next)) {
+            set_context_error(ctx, "Tensor shape product overflows uint64_t");
+            return CURUST_STATUS_INVALID_ARGUMENT;
+        }
+        numel = next;
+    }
+    if (numel > static_cast<uint64_t>(std::numeric_limits<size_t>::max())) {
+        set_context_error(ctx, "Tensor element count exceeds size_t");
+        return CURUST_STATUS_INVALID_ARGUMENT;
+    }
+
+    const uint64_t buf_len = static_cast<uint64_t>(buf->len);
+    uint64_t min_idx = desc->offset;
+    uint64_t max_idx = desc->offset;
+
+    if (numel == 0u) {
+        if (desc->offset > buf_len) {
+            set_context_error(ctx, "Empty tensor offset exceeds buffer length");
+            return CURUST_STATUS_INVALID_ARGUMENT;
+        }
+    } else {
+        uint64_t neg_span = 0u;
+        uint64_t pos_span = 0u;
+        for (uint32_t d = 0u; d < desc->rank; ++d) {
+            if (desc->shape[d] <= 1u) {
+                continue;
+            }
+            const uint64_t steps = desc->shape[d] - 1u;
+            const uint64_t abs_stride = abs_i64_to_u64(desc->strides[d]);
+            uint64_t span = 0u;
+            if (!checked_mul_u64(steps, abs_stride, &span)) {
+                set_context_error(ctx, "Tensor stride span overflows uint64_t");
+                return CURUST_STATUS_INVALID_ARGUMENT;
+            }
+            if (desc->strides[d] < 0) {
+                if (!checked_add_u64(neg_span, span, &neg_span)) {
+                    set_context_error(ctx, "Tensor negative stride span overflows uint64_t");
+                    return CURUST_STATUS_INVALID_ARGUMENT;
+                }
+            } else {
+                if (!checked_add_u64(pos_span, span, &pos_span)) {
+                    set_context_error(ctx, "Tensor positive stride span overflows uint64_t");
+                    return CURUST_STATUS_INVALID_ARGUMENT;
+                }
+            }
+        }
+        if (neg_span > desc->offset) {
+            set_context_error(ctx, "Tensor view addresses negative element index");
+            return CURUST_STATUS_INVALID_ARGUMENT;
+        }
+        min_idx = desc->offset - neg_span;
+        if (!checked_add_u64(desc->offset, pos_span, &max_idx) || max_idx >= buf_len) {
+            set_context_error(ctx, "Tensor view exceeds device buffer bounds");
+            return CURUST_STATUS_INVALID_ARGUMENT;
+        }
+        if (require_non_overlapping && desc_has_internal_overlap(*desc, numel)) {
+            set_context_error(ctx, "Mutable tensor view cannot have overlapping strides");
+            return CURUST_STATUS_INVALID_ARGUMENT;
+        }
+    }
+
+    if (out_numel) *out_numel = numel;
+    if (out_min_idx) *out_min_idx = min_idx;
+    if (out_max_idx) *out_max_idx = max_idx;
+    return CURUST_STATUS_OK;
+}
+
+bool ranges_overlap(uint64_t min_a, uint64_t max_a, uint64_t min_b, uint64_t max_b) noexcept {
+    return !(max_a < min_b || max_b < min_a);
+}
+
+template <typename T>
+T decode_scalar(uint64_t bits) noexcept {
+    T val{};
+    std::memcpy(&val, &bits, sizeof(T));
+    return val;
+}
+
+#if CURUST_HAS_CUDA
+CurustCudaStridedMeta to_cuda_meta(const CurustStridedTensorDesc& desc) noexcept {
+    CurustCudaStridedMeta meta{};
+    meta.rank = desc.rank;
+    meta.offset = desc.offset;
+    for (uint32_t d = 0u; d < CURUST_CUDA_MAX_TENSOR_RANK; ++d) {
+        meta.shape[d] = (d < desc.rank) ? desc.shape[d] : 0u;
+        meta.strides[d] = (d < desc.rank) ? desc.strides[d] : 0;
+    }
+    return meta;
+}
+#endif
 
 #if CURUST_HAS_CUDA
 CurustStatus map_cuda_error(CurustContext* ctx, cudaError_t err) noexcept {
@@ -1327,6 +1557,424 @@ CurustStatus curust_launch_vector_add(
             config.grid_size,
             ctx->stream
         );
+        if (err != cudaSuccess) {
+            set_context_error(ctx, cudaGetErrorString(err));
+            return CURUST_STATUS_KERNEL_LAUNCH_ERROR;
+        }
+        return CURUST_STATUS_OK;
+    } catch (...) {
+        return CURUST_STATUS_INTERNAL_EXCEPTION;
+    }
+#else
+    return CURUST_STATUS_NO_CUDA_DEVICE;
+#endif
+}
+
+CurustStatus curust_launch_axpy_typed(
+    CurustContext* ctx,
+    CurustScalar alpha,
+    const CurustDeviceBuffer* x,
+    CurustDeviceBuffer* y,
+    CurustLaunchConfig config
+) {
+    if (!ctx || !x || !y) {
+        return CURUST_STATUS_NULL_POINTER;
+    }
+    if (!check_buffer_device(ctx, x, "AXPY input buffer x belongs to a different CUDA device") ||
+        !check_buffer_device(ctx, y, "AXPY buffer y belongs to a different CUDA device")) {
+        return CURUST_STATUS_INVALID_ARGUMENT;
+    }
+    const CurustStatus dt_status = curust_validate_kernel_dtype(alpha.dtype);
+    if (dt_status != CURUST_STATUS_OK) {
+        set_context_error(ctx, "Unsupported or invalid scalar dtype for AXPY");
+        return dt_status;
+    }
+    if (x->dtype != alpha.dtype || y->dtype != alpha.dtype ||
+        x->elem_size != curust_dtype_size(alpha.dtype) ||
+        y->elem_size != curust_dtype_size(alpha.dtype)) {
+        set_context_error(ctx, "AXPY dtype mismatch across scalar and buffers");
+        return CURUST_STATUS_INVALID_ARGUMENT;
+    }
+    if (x->len != y->len) {
+        set_context_error(ctx, "AXPY buffer length mismatch");
+        return CURUST_STATUS_INVALID_ARGUMENT;
+    }
+    const char* geom_err = nullptr;
+    if (!curust_internal_validate_launch_geometry(
+            config,
+            ctx->max_threads_per_block,
+            ctx->max_grid_dim_x,
+            &geom_err
+        )) {
+        set_context_error(ctx, geom_err);
+        return CURUST_STATUS_INVALID_ARGUMENT;
+    }
+    if (x->len == 0) {
+        return CURUST_STATUS_OK;
+    }
+
+#if CURUST_HAS_CUDA
+    try {
+        cudaError_t err = cudaSetDevice(ctx->device_id);
+        if (err != cudaSuccess) {
+            return map_cuda_error(ctx, err);
+        }
+        switch (alpha.dtype) {
+            case CURUST_DTYPE_F32:
+                err = curust_cuda_launch_axpy_t<float>(
+                    decode_scalar<float>(alpha.bits),
+                    static_cast<const float*>(x->ptr),
+                    static_cast<float*>(y->ptr),
+                    x->len, config.block_size, config.grid_size, ctx->stream);
+                break;
+            case CURUST_DTYPE_F64:
+                err = curust_cuda_launch_axpy_t<double>(
+                    decode_scalar<double>(alpha.bits),
+                    static_cast<const double*>(x->ptr),
+                    static_cast<double*>(y->ptr),
+                    x->len, config.block_size, config.grid_size, ctx->stream);
+                break;
+            case CURUST_DTYPE_I32:
+                err = curust_cuda_launch_axpy_t<int32_t>(
+                    decode_scalar<int32_t>(alpha.bits),
+                    static_cast<const int32_t*>(x->ptr),
+                    static_cast<int32_t*>(y->ptr),
+                    x->len, config.block_size, config.grid_size, ctx->stream);
+                break;
+            case CURUST_DTYPE_I64:
+                err = curust_cuda_launch_axpy_t<int64_t>(
+                    decode_scalar<int64_t>(alpha.bits),
+                    static_cast<const int64_t*>(x->ptr),
+                    static_cast<int64_t*>(y->ptr),
+                    x->len, config.block_size, config.grid_size, ctx->stream);
+                break;
+            default:
+                return CURUST_STATUS_UNSUPPORTED;
+        }
+        if (err != cudaSuccess) {
+            set_context_error(ctx, cudaGetErrorString(err));
+            return CURUST_STATUS_KERNEL_LAUNCH_ERROR;
+        }
+        return CURUST_STATUS_OK;
+    } catch (...) {
+        return CURUST_STATUS_INTERNAL_EXCEPTION;
+    }
+#else
+    return CURUST_STATUS_NO_CUDA_DEVICE;
+#endif
+}
+
+CurustStatus curust_launch_vector_add_typed(
+    CurustContext* ctx,
+    const CurustDeviceBuffer* a,
+    const CurustDeviceBuffer* b,
+    CurustDeviceBuffer* out,
+    CurustLaunchConfig config
+) {
+    if (!ctx || !a || !b || !out) {
+        return CURUST_STATUS_NULL_POINTER;
+    }
+    if (!check_buffer_device(ctx, a, "Vector add buffer a belongs to a different CUDA device") ||
+        !check_buffer_device(ctx, b, "Vector add buffer b belongs to a different CUDA device") ||
+        !check_buffer_device(ctx, out, "Vector add buffer out belongs to a different CUDA device")) {
+        return CURUST_STATUS_INVALID_ARGUMENT;
+    }
+    const CurustStatus dt_status = curust_validate_kernel_dtype(a->dtype);
+    if (dt_status != CURUST_STATUS_OK) {
+        set_context_error(ctx, "Unsupported or invalid dtype for vector_add");
+        return dt_status;
+    }
+    if (b->dtype != a->dtype || out->dtype != a->dtype ||
+        a->elem_size != curust_dtype_size(a->dtype) ||
+        b->elem_size != curust_dtype_size(a->dtype) ||
+        out->elem_size != curust_dtype_size(a->dtype)) {
+        set_context_error(ctx, "Vector add dtype mismatch across buffers");
+        return CURUST_STATUS_INVALID_ARGUMENT;
+    }
+    if (a->len != b->len || a->len != out->len) {
+        set_context_error(ctx, "Vector add buffer length mismatch");
+        return CURUST_STATUS_INVALID_ARGUMENT;
+    }
+    const char* geom_err = nullptr;
+    if (!curust_internal_validate_launch_geometry(
+            config,
+            ctx->max_threads_per_block,
+            ctx->max_grid_dim_x,
+            &geom_err
+        )) {
+        set_context_error(ctx, geom_err);
+        return CURUST_STATUS_INVALID_ARGUMENT;
+    }
+    if (a->len == 0) {
+        return CURUST_STATUS_OK;
+    }
+
+#if CURUST_HAS_CUDA
+    try {
+        cudaError_t err = cudaSetDevice(ctx->device_id);
+        if (err != cudaSuccess) {
+            return map_cuda_error(ctx, err);
+        }
+        switch (a->dtype) {
+            case CURUST_DTYPE_F32:
+                err = curust_cuda_launch_vector_add_t<float>(
+                    static_cast<const float*>(a->ptr),
+                    static_cast<const float*>(b->ptr),
+                    static_cast<float*>(out->ptr),
+                    a->len, config.block_size, config.grid_size, ctx->stream);
+                break;
+            case CURUST_DTYPE_F64:
+                err = curust_cuda_launch_vector_add_t<double>(
+                    static_cast<const double*>(a->ptr),
+                    static_cast<const double*>(b->ptr),
+                    static_cast<double*>(out->ptr),
+                    a->len, config.block_size, config.grid_size, ctx->stream);
+                break;
+            case CURUST_DTYPE_I32:
+                err = curust_cuda_launch_vector_add_t<int32_t>(
+                    static_cast<const int32_t*>(a->ptr),
+                    static_cast<const int32_t*>(b->ptr),
+                    static_cast<int32_t*>(out->ptr),
+                    a->len, config.block_size, config.grid_size, ctx->stream);
+                break;
+            case CURUST_DTYPE_I64:
+                err = curust_cuda_launch_vector_add_t<int64_t>(
+                    static_cast<const int64_t*>(a->ptr),
+                    static_cast<const int64_t*>(b->ptr),
+                    static_cast<int64_t*>(out->ptr),
+                    a->len, config.block_size, config.grid_size, ctx->stream);
+                break;
+            default:
+                return CURUST_STATUS_UNSUPPORTED;
+        }
+        if (err != cudaSuccess) {
+            set_context_error(ctx, cudaGetErrorString(err));
+            return CURUST_STATUS_KERNEL_LAUNCH_ERROR;
+        }
+        return CURUST_STATUS_OK;
+    } catch (...) {
+        return CURUST_STATUS_INTERNAL_EXCEPTION;
+    }
+#else
+    return CURUST_STATUS_NO_CUDA_DEVICE;
+#endif
+}
+
+CurustStatus curust_launch_tensor_axpy(
+    CurustContext* ctx,
+    CurustScalar alpha,
+    const CurustDeviceBuffer* x,
+    const CurustStridedTensorDesc* x_desc,
+    CurustDeviceBuffer* y,
+    const CurustStridedTensorDesc* y_desc,
+    CurustLaunchConfig config
+) {
+    if (!ctx || !x || !x_desc || !y || !y_desc) {
+        return CURUST_STATUS_NULL_POINTER;
+    }
+    if (!check_buffer_device(ctx, x, "Tensor AXPY buffer x belongs to a different CUDA device") ||
+        !check_buffer_device(ctx, y, "Tensor AXPY buffer y belongs to a different CUDA device")) {
+        return CURUST_STATUS_INVALID_ARGUMENT;
+    }
+    const CurustStatus dt_status = curust_validate_kernel_dtype(alpha.dtype);
+    if (dt_status != CURUST_STATUS_OK) {
+        set_context_error(ctx, "Unsupported or invalid scalar dtype for tensor AXPY");
+        return dt_status;
+    }
+    uint64_t x_numel = 0u, x_min = 0u, x_max = 0u;
+    uint64_t y_numel = 0u, y_min = 0u, y_max = 0u;
+    CurustStatus st = validate_strided_desc(ctx, x, x_desc, false, &x_numel, &x_min, &x_max);
+    if (st != CURUST_STATUS_OK) {
+        return st;
+    }
+    st = validate_strided_desc(ctx, y, y_desc, true, &y_numel, &y_min, &y_max);
+    if (st != CURUST_STATUS_OK) {
+        return st;
+    }
+    if (x_desc->dtype != alpha.dtype || y_desc->dtype != alpha.dtype) {
+        set_context_error(ctx, "Tensor AXPY dtype mismatch across scalar and tensors");
+        return CURUST_STATUS_INVALID_ARGUMENT;
+    }
+    if (!tensor_descs_same_shape(*x_desc, *y_desc)) {
+        set_context_error(ctx, "Tensor AXPY shape mismatch (broadcasting not supported)");
+        return CURUST_STATUS_INVALID_ARGUMENT;
+    }
+    if (x == y && x_numel > 0u && ranges_overlap(x_min, x_max, y_min, y_max) &&
+        !tensor_descs_identical_layout(*x_desc, *y_desc)) {
+        set_context_error(ctx, "Tensor AXPY input and output alias with different layouts");
+        return CURUST_STATUS_INVALID_ARGUMENT;
+    }
+    const char* geom_err = nullptr;
+    if (!curust_internal_validate_launch_geometry(
+            config,
+            ctx->max_threads_per_block,
+            ctx->max_grid_dim_x,
+            &geom_err
+        )) {
+        set_context_error(ctx, geom_err);
+        return CURUST_STATUS_INVALID_ARGUMENT;
+    }
+    if (x_numel == 0u) {
+        return CURUST_STATUS_OK;
+    }
+
+#if CURUST_HAS_CUDA
+    try {
+        cudaError_t err = cudaSetDevice(ctx->device_id);
+        if (err != cudaSuccess) {
+            return map_cuda_error(ctx, err);
+        }
+        const CurustCudaStridedMeta x_meta = to_cuda_meta(*x_desc);
+        const CurustCudaStridedMeta y_meta = to_cuda_meta(*y_desc);
+        switch (alpha.dtype) {
+            case CURUST_DTYPE_F32:
+                err = curust_cuda_launch_strided_axpy_t<float>(
+                    decode_scalar<float>(alpha.bits),
+                    static_cast<const float*>(x->ptr), x_meta,
+                    static_cast<float*>(y->ptr), y_meta,
+                    static_cast<size_t>(x_numel), config.block_size, config.grid_size, ctx->stream);
+                break;
+            case CURUST_DTYPE_F64:
+                err = curust_cuda_launch_strided_axpy_t<double>(
+                    decode_scalar<double>(alpha.bits),
+                    static_cast<const double*>(x->ptr), x_meta,
+                    static_cast<double*>(y->ptr), y_meta,
+                    static_cast<size_t>(x_numel), config.block_size, config.grid_size, ctx->stream);
+                break;
+            case CURUST_DTYPE_I32:
+                err = curust_cuda_launch_strided_axpy_t<int32_t>(
+                    decode_scalar<int32_t>(alpha.bits),
+                    static_cast<const int32_t*>(x->ptr), x_meta,
+                    static_cast<int32_t*>(y->ptr), y_meta,
+                    static_cast<size_t>(x_numel), config.block_size, config.grid_size, ctx->stream);
+                break;
+            case CURUST_DTYPE_I64:
+                err = curust_cuda_launch_strided_axpy_t<int64_t>(
+                    decode_scalar<int64_t>(alpha.bits),
+                    static_cast<const int64_t*>(x->ptr), x_meta,
+                    static_cast<int64_t*>(y->ptr), y_meta,
+                    static_cast<size_t>(x_numel), config.block_size, config.grid_size, ctx->stream);
+                break;
+            default:
+                return CURUST_STATUS_UNSUPPORTED;
+        }
+        if (err != cudaSuccess) {
+            set_context_error(ctx, cudaGetErrorString(err));
+            return CURUST_STATUS_KERNEL_LAUNCH_ERROR;
+        }
+        return CURUST_STATUS_OK;
+    } catch (...) {
+        return CURUST_STATUS_INTERNAL_EXCEPTION;
+    }
+#else
+    return CURUST_STATUS_NO_CUDA_DEVICE;
+#endif
+}
+
+CurustStatus curust_launch_tensor_add(
+    CurustContext* ctx,
+    const CurustDeviceBuffer* a,
+    const CurustStridedTensorDesc* a_desc,
+    const CurustDeviceBuffer* b,
+    const CurustStridedTensorDesc* b_desc,
+    CurustDeviceBuffer* out,
+    const CurustStridedTensorDesc* out_desc,
+    CurustLaunchConfig config
+) {
+    if (!ctx || !a || !a_desc || !b || !b_desc || !out || !out_desc) {
+        return CURUST_STATUS_NULL_POINTER;
+    }
+    if (!check_buffer_device(ctx, a, "Tensor add buffer a belongs to a different CUDA device") ||
+        !check_buffer_device(ctx, b, "Tensor add buffer b belongs to a different CUDA device") ||
+        !check_buffer_device(ctx, out, "Tensor add buffer out belongs to a different CUDA device")) {
+        return CURUST_STATUS_INVALID_ARGUMENT;
+    }
+    uint64_t a_numel = 0u, a_min = 0u, a_max = 0u;
+    uint64_t b_numel = 0u, b_min = 0u, b_max = 0u;
+    uint64_t o_numel = 0u, o_min = 0u, o_max = 0u;
+    CurustStatus st = validate_strided_desc(ctx, a, a_desc, false, &a_numel, &a_min, &a_max);
+    if (st != CURUST_STATUS_OK) {
+        return st;
+    }
+    st = validate_strided_desc(ctx, b, b_desc, false, &b_numel, &b_min, &b_max);
+    if (st != CURUST_STATUS_OK) {
+        return st;
+    }
+    st = validate_strided_desc(ctx, out, out_desc, true, &o_numel, &o_min, &o_max);
+    if (st != CURUST_STATUS_OK) {
+        return st;
+    }
+    if (a_desc->dtype != b_desc->dtype || a_desc->dtype != out_desc->dtype) {
+        set_context_error(ctx, "Tensor add dtype mismatch across operands");
+        return CURUST_STATUS_INVALID_ARGUMENT;
+    }
+    if (!tensor_descs_same_shape(*a_desc, *b_desc) ||
+        !tensor_descs_same_shape(*a_desc, *out_desc)) {
+        set_context_error(ctx, "Tensor add shape mismatch (broadcasting not supported)");
+        return CURUST_STATUS_INVALID_ARGUMENT;
+    }
+    if (a_numel > 0u) {
+        if ((a == out && ranges_overlap(a_min, a_max, o_min, o_max)) ||
+            (b == out && ranges_overlap(b_min, b_max, o_min, o_max))) {
+            set_context_error(ctx, "Tensor add output overlaps input buffer");
+            return CURUST_STATUS_INVALID_ARGUMENT;
+        }
+    }
+    const char* geom_err = nullptr;
+    if (!curust_internal_validate_launch_geometry(
+            config,
+            ctx->max_threads_per_block,
+            ctx->max_grid_dim_x,
+            &geom_err
+        )) {
+        set_context_error(ctx, geom_err);
+        return CURUST_STATUS_INVALID_ARGUMENT;
+    }
+    if (a_numel == 0u) {
+        return CURUST_STATUS_OK;
+    }
+
+#if CURUST_HAS_CUDA
+    try {
+        cudaError_t err = cudaSetDevice(ctx->device_id);
+        if (err != cudaSuccess) {
+            return map_cuda_error(ctx, err);
+        }
+        const CurustCudaStridedMeta a_meta = to_cuda_meta(*a_desc);
+        const CurustCudaStridedMeta b_meta = to_cuda_meta(*b_desc);
+        const CurustCudaStridedMeta o_meta = to_cuda_meta(*out_desc);
+        switch (a_desc->dtype) {
+            case CURUST_DTYPE_F32:
+                err = curust_cuda_launch_strided_vector_add_t<float>(
+                    static_cast<const float*>(a->ptr), a_meta,
+                    static_cast<const float*>(b->ptr), b_meta,
+                    static_cast<float*>(out->ptr), o_meta,
+                    static_cast<size_t>(a_numel), config.block_size, config.grid_size, ctx->stream);
+                break;
+            case CURUST_DTYPE_F64:
+                err = curust_cuda_launch_strided_vector_add_t<double>(
+                    static_cast<const double*>(a->ptr), a_meta,
+                    static_cast<const double*>(b->ptr), b_meta,
+                    static_cast<double*>(out->ptr), o_meta,
+                    static_cast<size_t>(a_numel), config.block_size, config.grid_size, ctx->stream);
+                break;
+            case CURUST_DTYPE_I32:
+                err = curust_cuda_launch_strided_vector_add_t<int32_t>(
+                    static_cast<const int32_t*>(a->ptr), a_meta,
+                    static_cast<const int32_t*>(b->ptr), b_meta,
+                    static_cast<int32_t*>(out->ptr), o_meta,
+                    static_cast<size_t>(a_numel), config.block_size, config.grid_size, ctx->stream);
+                break;
+            case CURUST_DTYPE_I64:
+                err = curust_cuda_launch_strided_vector_add_t<int64_t>(
+                    static_cast<const int64_t*>(a->ptr), a_meta,
+                    static_cast<const int64_t*>(b->ptr), b_meta,
+                    static_cast<int64_t*>(out->ptr), o_meta,
+                    static_cast<size_t>(a_numel), config.block_size, config.grid_size, ctx->stream);
+                break;
+            default:
+                return CURUST_STATUS_UNSUPPORTED;
+        }
         if (err != cudaSuccess) {
             set_context_error(ctx, cudaGetErrorString(err));
             return CURUST_STATUS_KERNEL_LAUNCH_ERROR;

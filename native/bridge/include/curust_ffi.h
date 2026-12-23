@@ -21,6 +21,33 @@ extern "C" {
 #define CURUST_MAX_SUPPORTED_ALIGN 256u
 
 /**
+ * Maximum supported tensor rank across Rust, C++, and CUDA.
+ */
+#define CURUST_MAX_TENSOR_RANK 8u
+
+/**
+ * Tagged scalar payload (16 bytes, align 8, zero padding).
+ * Float/double/int32/int64 bit patterns are stored in `bits` (low 32 bits for 32-bit types).
+ */
+typedef struct CurustScalar {
+    uint32_t dtype;
+    uint32_t reserved;
+    uint64_t bits;
+} CurustScalar;
+
+/**
+ * Strided N-D tensor view descriptor (144 bytes, align 8, zero padding).
+ * Strides are measured in elements.
+ */
+typedef struct CurustStridedTensorDesc {
+    uint32_t dtype;
+    uint32_t rank;
+    uint64_t offset;
+    uint64_t shape[CURUST_MAX_TENSOR_RANK];
+    int64_t strides[CURUST_MAX_TENSOR_RANK];
+} CurustStridedTensorDesc;
+
+/**
  * Stable element data type tags shared across Rust, C++, and CUDA.
  * Value 0 is reserved as invalid.
  */
@@ -244,6 +271,44 @@ CurustStatus curust_launch_vector_add(
     const CurustDeviceBuffer* a,
     const CurustDeviceBuffer* b,
     CurustDeviceBuffer* out,
+    CurustLaunchConfig config
+);
+
+/* Multi-dtype and strided tensor kernels */
+CurustStatus curust_launch_axpy_typed(
+    CurustContext* ctx,
+    CurustScalar alpha,
+    const CurustDeviceBuffer* x,
+    CurustDeviceBuffer* y,
+    CurustLaunchConfig config
+);
+
+CurustStatus curust_launch_vector_add_typed(
+    CurustContext* ctx,
+    const CurustDeviceBuffer* a,
+    const CurustDeviceBuffer* b,
+    CurustDeviceBuffer* out,
+    CurustLaunchConfig config
+);
+
+CurustStatus curust_launch_tensor_axpy(
+    CurustContext* ctx,
+    CurustScalar alpha,
+    const CurustDeviceBuffer* x,
+    const CurustStridedTensorDesc* x_desc,
+    CurustDeviceBuffer* y,
+    const CurustStridedTensorDesc* y_desc,
+    CurustLaunchConfig config
+);
+
+CurustStatus curust_launch_tensor_add(
+    CurustContext* ctx,
+    const CurustDeviceBuffer* a,
+    const CurustStridedTensorDesc* a_desc,
+    const CurustDeviceBuffer* b,
+    const CurustStridedTensorDesc* b_desc,
+    CurustDeviceBuffer* out,
+    const CurustStridedTensorDesc* out_desc,
     CurustLaunchConfig config
 );
 
