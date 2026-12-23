@@ -5,6 +5,7 @@ members = [
     "crates/cpu-backend",
     "crates/cuda-backend",
     "crates/sdk",
+    "crates/python",
 ]
 
 [workspace.package]
@@ -18,8 +19,10 @@ authors = ["CuRust Contributors"]
 curust-core = { path = "crates/core" }
 curust-cpu-backend = { path = "crates/cpu-backend" }
 curust-cuda-backend = { path = "crates/cuda-backend" }
+curust-sdk = { path = "crates/sdk" }
 bytemuck = { version = "1", features = ["derive"] }
 criterion = "0.8"
+pyo3 = "0.24"
 
 [profile.release]
 opt-level = 3

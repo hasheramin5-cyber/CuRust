@@ -13,7 +13,24 @@ Read this file first when resuming work.
 - GitHub CLI: `2.108.0` (authenticated as `hasheramin5-cyber`)
 - Python: `3.12.10`
 - CUDA Toolkit (`nvcc`) / NVIDIA driver (`nvidia-smi`): **Not installed on this machine**
-- **GPU runtime status**: **Unverified locally (no NVIDIA GPU)**
+- **GPU runtime status**: **Phase 7 gate passed on remote NVIDIA Tesla T4 (CUDA 13.0, commit `dd6a8c9`); local PC still has no NVIDIA GPU**
+
+## GPU Hardware Verification (Phase 7 Gate)
+
+Verified externally on commit `dd6a8c9` (`v0.6.0`):
+
+- **Hardware / Toolkit**: NVIDIA Tesla T4, CUDA 13.0
+- **`CURUST_REQUIRE_CUDA=1 cargo test --workspace`**: exited `0`. One test skipped (`cross_device_buffer_mismatch_is_rejected`, requires 2 GPUs).
+- **`compute-sanitizer --tool memcheck` with leak check (`--report-api-errors no`)**: `0` errors, `0` leaks on the `cuda-backend`, `sdk`, `cpu_gpu_parity`, and `hybrid_execution` test binaries.
+- **`core` and `cpu-backend` test binaries under `compute-sanitizer`**: exited `255` with no error summary (these are CPU-only crates).
+- **Still unverified**:
+  - `compute-sanitizer --tool racecheck`
+  - `compute-sanitizer --tool initcheck`
+  - `compute-sanitizer --tool synccheck`
+  - GPU Criterion benchmarks (`cuda_initialization`, `cuda_separated_phases`, `cuda_async_pinned`)
+  - Multi-GPU tests (`cross_device_buffer_mismatch_is_rejected`, requires >= 2 GPUs)
+  - Multi-stream hardware overlap profiling (`nsys`)
+  - CUDA Python wheel runtime execution (Phase 7)
 
 ## Phase Tracker
 
@@ -25,8 +42,8 @@ Read this file first when resuming work.
 | 3 | Data types and tensors | Done (merged PR #7 & #8, `v0.3.0` prerelease) | `f32`/`f64`/`i32`/`i64` CPU & templated CUDA kernels (unsigned wrapping ints, `fma`/`fmaf`), N-D `TensorLayout`/`HostTensor`/`TensorView`/`TensorViewMut`, overlap/bounds validation, `Executor` APIs, CI green, released as `v0.3.0` (`--prerelease`). | GPU runtime unverified locally. |
 | 4 | Pinned host memory | Done (merged PR #9 & #10, `v0.4.0` prerelease) | `PinnedBuffer<T>` ergonomics, async H2D/D2H C ABI, ownership-transfer `PendingTransfer<T>` + `TransferError<T>`, 6/6 `compile_fail` doctests, mock drop-order test, CI green, released as `v0.4.0` (`--prerelease`). | GPU runtime unverified locally. |
 | 5 | Stream pool and concurrency | Done (merged PR #11, `c0930ce`; released `v0.5.0`) | `ResourcePool` & `BucketedBufferPool`, `StreamPool`/`StreamLease`, `DeviceBufferPool`/`PooledDeviceBuffer`, `EventGuardedBuffer`, stream-scoped C ABI ops, lock-free `CudaBackend`, 6/6 multi-threaded pool tests, CI green, released as `v0.5.0` (`--prerelease`). | GPU runtime & stream overlap unverified locally. |
-| 6 | Validation and benchmarks | Done (merged PR #13, `e20a347`; releasing `v0.6.0`) | Exhaustive dtype/special-value/strided tests, 320-case deterministic property test, 8-thread & 12-thread stress tests, 500-iter C++ error-injection loop, `#[inline]` on `NumericElement`, `native_impl::CudaEvent::new` & `Box<CudaBackend>` & `stub_impl::CudaStream` fixes, `typed_strided_tensors` example, Phase 6 CPU benchmarks (`docs/benchmarks/phase6.md`), and all 5 CI jobs green (`rust-cpu`, `cmake-stub-check`, `cmake-asan-ubsan`, `miri-check`, `cuda-compile-only` w/ CUDA 12.4). | GPU runtime, `compute-sanitizer`, and stream overlap unverified (no NVIDIA GPU). |
-| 7 | Python (PyO3 + maturin) | Gated (Stopped) | — | **GATE**: intentionally stopped per plan. Requires real NVIDIA GPU test pass (`CURUST_REQUIRE_CUDA=1 cargo test --workspace -- --nocapture`) before starting. |
+| 6 | Validation and benchmarks | Done (merged PR #13, `e20a347`; released `v0.6.0`, `dd6a8c9`) | Exhaustive dtype/special-value/strided tests, 320-case deterministic property test, 8-thread & 12-thread stress tests, 500-iter C++ error-injection loop, `#[inline]` on `NumericElement`, `native_impl::CudaEvent::new` & `Box<CudaBackend>` & `stub_impl::CudaStream` fixes, `typed_strided_tensors` example, Phase 6 CPU benchmarks (`docs/benchmarks/phase6.md`), all 5 CI jobs green, **plus Tesla T4 (CUDA 13.0) `CURUST_REQUIRE_CUDA=1 cargo test --workspace` (exit 0; 1 skipped needing 2 GPUs) and `memcheck` leak check (0 errors, 0 leaks)**. | `racecheck`, `initcheck`, `synccheck`, GPU benchmarks, multi-GPU, and stream overlap remain unverified. |
+| 7 | Python (PyO3 + maturin) | In progress | Gate cleared on Tesla T4 (CUDA 13.0, commit `dd6a8c9`). Implementing `crates/python` (`curust-python`), buffer protocol, pinned async transfer safety, GIL release, type stubs, pytest suite, and CPU wheel CI job. | Build & verify CPU wheel locally and in CI; release `v0.7.0` (`--prerelease`); CUDA Python wheel runtime unverified (no local GPU). |
 
 ## Baseline Results Reference
 
