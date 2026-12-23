@@ -685,6 +685,54 @@ void test_stream_scoped_ops_and_standalone_alloc() {
                                           ok_cfg) == CURUST_STATUS_INVALID_ARGUMENT);
 }
 
+void test_error_injection_and_empty_call_stress() {
+    CurustContext ctx{};
+    ctx.device_id = 0;
+    ctx.max_threads_per_block = 512;
+    ctx.max_grid_dim_x = 1024;
+
+    CurustStream s0{};
+    s0.device_id = 0;
+    s0.max_threads_per_block = 512;
+    s0.max_grid_dim_x = 1024;
+
+    CurustDeviceBuffer empty{};
+    empty.device_id = 0;
+    empty.len = 0u;
+    empty.elem_size = sizeof(float);
+    empty.dtype = CURUST_DTYPE_F32;
+
+    CurustDeviceBuffer wrong_dev{};
+    wrong_dev.device_id = 3;
+    wrong_dev.len = 0u;
+    wrong_dev.elem_size = sizeof(float);
+    wrong_dev.dtype = CURUST_DTYPE_F32;
+
+    CurustTypeLayout f32_layout{CURUST_DTYPE_F32, 4u, 4u, 0u, nullptr};
+    CurustScalar alpha_f32{CURUST_DTYPE_F32, 0u, 0u};
+    CurustScalar alpha_bad{CURUST_DTYPE_CUSTOM, 0u, 0u};
+    CurustLaunchConfig ok_cfg{256, 0};
+    CurustLaunchConfig bad_cfg{1024, 0};
+    float dummy = 0.0f;
+
+    for (int i = 0; i < 500; ++i) {
+        CHECK(curust_stream_launch_axpy_typed(&s0, alpha_f32, &empty, &empty, 0u, ok_cfg) ==
+              CURUST_STATUS_OK);
+        CHECK(curust_stream_launch_axpy_typed(&s0, alpha_bad, &empty, &empty, 0u, ok_cfg) ==
+              CURUST_STATUS_UNSUPPORTED);
+        CHECK(curust_stream_launch_axpy_typed(&s0, alpha_f32, &wrong_dev, &empty, 0u, ok_cfg) ==
+              CURUST_STATUS_INVALID_ARGUMENT);
+        CHECK(curust_stream_launch_axpy_typed(&s0, alpha_f32, &empty, &empty, 0u, bad_cfg) ==
+              CURUST_STATUS_INVALID_ARGUMENT);
+        CHECK(curust_stream_copy_from_host_bytes(&s0, &empty, &dummy, 0u, &f32_layout) ==
+              CURUST_STATUS_OK);
+        CHECK(curust_context_copy_h2d_async(&ctx, nullptr, &empty, 0u, nullptr) ==
+              CURUST_STATUS_NULL_POINTER);
+        curust_stream_clear_error(&s0);
+        CHECK(std::strcmp(curust_stream_last_error(&s0), "") == 0);
+    }
+}
+
 } // namespace
 
 int main() {
@@ -698,6 +746,7 @@ int main() {
     test_typed_and_strided_tensor_launches();
     test_async_pinned_transfers();
     test_stream_scoped_ops_and_standalone_alloc();
+    test_error_injection_and_empty_call_stress();
 
     if (g_failures != 0) {
         std::fprintf(stderr, "curust_bridge_tests: %d failure(s)\n", g_failures);

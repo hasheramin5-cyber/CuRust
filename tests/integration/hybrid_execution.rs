@@ -404,3 +404,109 @@ fn concurrent_stream_pool_and_event_handoff() {
         assert!((val - (2.0 * i as f32 + 10.0)).abs() < 1e-5);
     }
 }
+
+#[test]
+fn multithreaded_executor_stress_all_dtypes_and_strided_tensors() {
+    use curust_sdk::HostTensor;
+    use std::sync::Arc;
+    use std::thread;
+
+    let exec = Arc::new(Executor::new(BackendPreference::Auto).unwrap());
+    let handles: Vec<_> = (0..8)
+        .map(|tid| {
+            let e = Arc::clone(&exec);
+            thread::spawn(move || {
+                for iter in 0..40 {
+                    let n = 64 + ((tid + iter) % 3) * 33;
+
+                    // f32
+                    let x32 = vec![(tid + 1) as f32; n];
+                    let mut y32 = vec![(iter % 7) as f32; n];
+                    e.axpy_typed(2.0_f32, &x32, &mut y32).unwrap();
+                    let exp32 = 2.0_f32 * (tid + 1) as f32 + (iter % 7) as f32;
+                    assert!(y32.iter().all(|&v| (v - exp32).abs() < 1e-5));
+
+                    // f64
+                    let x64 = vec![(tid as f64) * 0.5 + 1.0; n];
+                    let y64 = vec![3.25_f64; n];
+                    let mut out64 = vec![0.0_f64; n];
+                    e.vector_add_typed(&x64, &y64, &mut out64).unwrap();
+                    let exp64 = (tid as f64) * 0.5 + 4.25;
+                    assert!(out64.iter().all(|&v| (v - exp64).abs() < 1e-12));
+
+                    // i32
+                    let xi32 = vec![(tid as i32) + 2; n];
+                    let mut yi32 = vec![iter as i32; n];
+                    e.axpy_typed(-3_i32, &xi32, &mut yi32).unwrap();
+                    let expi32 = (-3_i32)
+                        .wrapping_mul((tid as i32) + 2)
+                        .wrapping_add(iter as i32);
+                    assert!(yi32.iter().all(|&v| v == expi32));
+
+                    // i64
+                    let xi64 = vec![i64::MAX - (tid as i64); n];
+                    let yi64 = vec![(iter as i64) + 1; n];
+                    let mut outi64 = vec![0_i64; n];
+                    e.vector_add_typed(&xi64, &yi64, &mut outi64).unwrap();
+                    let expi64 = (i64::MAX - (tid as i64)).wrapping_add((iter as i64) + 1);
+                    assert!(outi64.iter().all(|&v| v == expi64));
+
+                    // Strided transposed tensor
+                    let a = HostTensor::from_vec((0..12).map(|i| i as f32).collect(), vec![3, 4])
+                        .unwrap();
+                    let b =
+                        HostTensor::from_vec((0..12).map(|i| (i * 2) as f32).collect(), vec![4, 3])
+                            .unwrap();
+                    let mut out = HostTensor::zeros(vec![4, 3]).unwrap();
+                    let a_t = a.view().transpose(0, 1).unwrap();
+                    e.tensor_add(&a_t, &b.view(), &mut out.view_mut()).unwrap();
+                    assert_eq!(out.as_slice().len(), 12);
+                }
+            })
+        })
+        .collect();
+
+    for h in handles {
+        h.join().unwrap();
+    }
+}
+
+#[test]
+fn cuda_alloc_teardown_and_pinned_roundtrip_stress() {
+    use curust_sdk::{CudaStream, PinnedBuffer};
+
+    if !require_or_skip_cuda("cuda_alloc_teardown_and_pinned_roundtrip_stress") {
+        return;
+    }
+
+    // 64 repeated allocate/use/teardown cycles.
+    for iter in 0..64 {
+        let cuda = CudaBackend::new(0).expect("CUDA device 0 should initialize");
+        cuda.with_context(|ctx| {
+            let n = 128 + (iter % 4) * 64;
+            let mut buf = ctx.alloc_typed::<i32>(n)?;
+            let src: Vec<i32> = (0..n).map(|i| (i as i32) ^ (iter as i32)).collect();
+            let mut dst = vec![0_i32; n];
+            ctx.copy_from_host_typed(&mut buf, &src)?;
+            ctx.copy_to_host_typed(&buf, &mut dst)?;
+            assert_eq!(src, dst);
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    // Async pinned H2D/D2H round-trips across boundary sizes.
+    let mut ctx = CudaContext::new(0).unwrap();
+    let mut stream = CudaStream::new(0).unwrap();
+    for &n in &[0usize, 1, 255, 256, 257, 65_536] {
+        let data: Vec<f32> = (0..n).map(|i| (i % 131) as f32 * 0.25).collect();
+        let pin = PinnedBuffer::from_slice(&data).unwrap();
+        let dev = ctx.alloc_typed::<f32>(n).unwrap();
+        let (pin, dev) = stream.copy_h2d_async(pin, dev).unwrap().wait().unwrap();
+        let (mut pin_out, _dev) = stream.copy_d2h_async(dev, pin).unwrap().wait().unwrap();
+        assert_eq!(pin_out.as_slice(), data.as_slice());
+        if n > 0 {
+            pin_out.as_mut_slice()[0] = -1.0;
+        }
+    }
+}

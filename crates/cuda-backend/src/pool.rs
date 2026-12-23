@@ -520,4 +520,69 @@ mod tests {
         pool.clear();
         assert_eq!(pool.stats().cached_buffers, 0);
     }
+
+    #[test]
+    fn resource_pool_twelve_thread_stress_with_periodic_poisoning() {
+        struct TrackedResource {
+            _id: usize,
+            destroyed: Arc<AtomicUsize>,
+        }
+
+        impl Drop for TrackedResource {
+            fn drop(&mut self) {
+                self.destroyed.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+
+        let created = Arc::new(AtomicUsize::new(0));
+        let destroyed = Arc::new(AtomicUsize::new(0));
+        let created_f = Arc::clone(&created);
+        let destroyed_f = Arc::clone(&destroyed);
+
+        let pool = Arc::new(
+            ResourcePool::new(
+                4,
+                Box::new(move || {
+                    let id = created_f.fetch_add(1, Ordering::Relaxed);
+                    Ok(TrackedResource {
+                        _id: id,
+                        destroyed: Arc::clone(&destroyed_f),
+                    })
+                }),
+            )
+            .unwrap(),
+        );
+
+        let handles: Vec<_> = (0..12)
+            .map(|tid| {
+                let p = Arc::clone(&pool);
+                thread::spawn(move || {
+                    for iter in 0..28 {
+                        let mut lease = p.acquire().unwrap();
+                        if (tid * 28 + iter) % 7 == 0 {
+                            lease.mark_poisoned();
+                        }
+                        thread::yield_now();
+                    }
+                })
+            })
+            .collect();
+
+        for h in handles {
+            h.join().unwrap();
+        }
+
+        let stats = pool.stats();
+        let total_created = created.load(Ordering::Acquire);
+        let total_destroyed = destroyed.load(Ordering::Acquire);
+        assert_eq!(stats.available, 4);
+        assert_eq!(stats.live_count, 4);
+        assert_eq!(total_created, total_destroyed + stats.available);
+        assert_eq!(stats.poisoned_replacements, (12 * 28) / 7);
+        drop(pool);
+        assert_eq!(
+            created.load(Ordering::Acquire),
+            destroyed.load(Ordering::Acquire)
+        );
+    }
 }
