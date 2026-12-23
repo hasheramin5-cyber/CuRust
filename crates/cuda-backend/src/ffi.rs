@@ -250,6 +250,12 @@ extern "C" {
         layout: *const CurustTypeLayout,
         out_buf: *mut *mut CurustDeviceBuffer,
     ) -> CurustRawStatus;
+    pub fn curust_device_buffer_alloc(
+        device_id: i32,
+        len_elements: usize,
+        layout: *const CurustTypeLayout,
+        out_buf: *mut *mut CurustDeviceBuffer,
+    ) -> CurustRawStatus;
     pub fn curust_buffer_free(buf: *mut CurustDeviceBuffer);
     pub fn curust_buffer_len(buf: *const CurustDeviceBuffer) -> usize;
     pub fn curust_buffer_elem_size(buf: *const CurustDeviceBuffer) -> usize;
@@ -345,6 +351,62 @@ extern "C" {
         event: *const CurustEvent,
     ) -> CurustRawStatus;
     pub fn curust_stream_last_error(stream: *const CurustStream) -> *const c_char;
+    pub fn curust_stream_clear_error(stream: *mut CurustStream);
+
+    pub fn curust_stream_copy_from_host_bytes(
+        stream: *mut CurustStream,
+        dst: *mut CurustDeviceBuffer,
+        src_host: *const c_void,
+        len_elements: usize,
+        layout: *const CurustTypeLayout,
+    ) -> CurustRawStatus;
+
+    pub fn curust_stream_copy_to_host_bytes(
+        stream: *mut CurustStream,
+        src: *const CurustDeviceBuffer,
+        dst_host: *mut c_void,
+        len_elements: usize,
+        layout: *const CurustTypeLayout,
+    ) -> CurustRawStatus;
+
+    pub fn curust_stream_launch_axpy_typed(
+        stream: *mut CurustStream,
+        alpha: CurustScalar,
+        x: *const CurustDeviceBuffer,
+        y: *mut CurustDeviceBuffer,
+        len_elements: usize,
+        config: CurustLaunchConfig,
+    ) -> CurustRawStatus;
+
+    pub fn curust_stream_launch_vector_add_typed(
+        stream: *mut CurustStream,
+        a: *const CurustDeviceBuffer,
+        b: *const CurustDeviceBuffer,
+        out: *mut CurustDeviceBuffer,
+        len_elements: usize,
+        config: CurustLaunchConfig,
+    ) -> CurustRawStatus;
+
+    pub fn curust_stream_launch_tensor_axpy(
+        stream: *mut CurustStream,
+        alpha: CurustScalar,
+        x: *const CurustDeviceBuffer,
+        x_desc: *const CurustStridedTensorDesc,
+        y: *mut CurustDeviceBuffer,
+        y_desc: *const CurustStridedTensorDesc,
+        config: CurustLaunchConfig,
+    ) -> CurustRawStatus;
+
+    pub fn curust_stream_launch_tensor_add(
+        stream: *mut CurustStream,
+        a: *const CurustDeviceBuffer,
+        a_desc: *const CurustStridedTensorDesc,
+        b: *const CurustDeviceBuffer,
+        b_desc: *const CurustStridedTensorDesc,
+        out: *mut CurustDeviceBuffer,
+        out_desc: *const CurustStridedTensorDesc,
+        config: CurustLaunchConfig,
+    ) -> CurustRawStatus;
 
     pub fn curust_event_create(
         device_id: i32,
