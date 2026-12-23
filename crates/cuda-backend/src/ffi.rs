@@ -10,6 +10,29 @@ use curust_core::{CuRustError, CurustRawDType, FieldLayout};
 /// ABI version matching `CURUST_ABI_VERSION` in `native/bridge/include/curust_ffi.h`.
 pub const CURUST_ABI_VERSION: u32 = 2;
 
+/// Maximum tensor rank matching `CURUST_MAX_TENSOR_RANK` in `curust_ffi.h`.
+pub const CURUST_MAX_TENSOR_RANK: usize = curust_core::MAX_TENSOR_RANK;
+
+/// Tagged scalar payload matching `struct CurustScalar` (16 bytes, align 8, zero padding).
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CurustScalar {
+    pub dtype: CurustRawDType,
+    pub reserved: u32,
+    pub bits: u64,
+}
+
+/// Strided N-D tensor descriptor matching `struct CurustStridedTensorDesc` (144 bytes, align 8).
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CurustStridedTensorDesc {
+    pub dtype: CurustRawDType,
+    pub rank: u32,
+    pub offset: u64,
+    pub shape: [u64; CURUST_MAX_TENSOR_RANK],
+    pub strides: [i64; CURUST_MAX_TENSOR_RANK],
+}
+
 /// ABI-aligned layout descriptor for a custom struct field.
 pub type CurustFieldLayout = FieldLayout;
 
@@ -326,6 +349,43 @@ extern "C" {
         out: *mut CurustDeviceBuffer,
         config: CurustLaunchConfig,
     ) -> CurustRawStatus;
+
+    pub fn curust_launch_axpy_typed(
+        ctx: *mut CurustContext,
+        alpha: CurustScalar,
+        x: *const CurustDeviceBuffer,
+        y: *mut CurustDeviceBuffer,
+        config: CurustLaunchConfig,
+    ) -> CurustRawStatus;
+
+    pub fn curust_launch_vector_add_typed(
+        ctx: *mut CurustContext,
+        a: *const CurustDeviceBuffer,
+        b: *const CurustDeviceBuffer,
+        out: *mut CurustDeviceBuffer,
+        config: CurustLaunchConfig,
+    ) -> CurustRawStatus;
+
+    pub fn curust_launch_tensor_axpy(
+        ctx: *mut CurustContext,
+        alpha: CurustScalar,
+        x: *const CurustDeviceBuffer,
+        x_desc: *const CurustStridedTensorDesc,
+        y: *mut CurustDeviceBuffer,
+        y_desc: *const CurustStridedTensorDesc,
+        config: CurustLaunchConfig,
+    ) -> CurustRawStatus;
+
+    pub fn curust_launch_tensor_add(
+        ctx: *mut CurustContext,
+        a: *const CurustDeviceBuffer,
+        a_desc: *const CurustStridedTensorDesc,
+        b: *const CurustDeviceBuffer,
+        b_desc: *const CurustStridedTensorDesc,
+        out: *mut CurustDeviceBuffer,
+        out_desc: *const CurustStridedTensorDesc,
+        config: CurustLaunchConfig,
+    ) -> CurustRawStatus;
 }
 
 #[cfg(test)]
@@ -397,6 +457,20 @@ mod tests {
         assert_eq!(offset_of!(SampleParticle, y), 4);
         assert_eq!(offset_of!(SampleParticle, mass), 8);
         assert_eq!(offset_of!(SampleParticle, id), 16);
+
+        assert_eq!(size_of::<CurustScalar>(), 16);
+        assert_eq!(align_of::<CurustScalar>(), 8);
+        assert_eq!(offset_of!(CurustScalar, dtype), 0);
+        assert_eq!(offset_of!(CurustScalar, reserved), 4);
+        assert_eq!(offset_of!(CurustScalar, bits), 8);
+
+        assert_eq!(size_of::<CurustStridedTensorDesc>(), 144);
+        assert_eq!(align_of::<CurustStridedTensorDesc>(), 8);
+        assert_eq!(offset_of!(CurustStridedTensorDesc, dtype), 0);
+        assert_eq!(offset_of!(CurustStridedTensorDesc, rank), 4);
+        assert_eq!(offset_of!(CurustStridedTensorDesc, offset), 8);
+        assert_eq!(offset_of!(CurustStridedTensorDesc, shape), 16);
+        assert_eq!(offset_of!(CurustStridedTensorDesc, strides), 80);
     }
 
     #[test]

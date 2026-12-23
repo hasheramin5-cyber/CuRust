@@ -8,7 +8,8 @@ use curust_core::{
 };
 use curust_core::{
     validate_type_layout, BackendCapabilities, BackendKind, ComputeBackend, CuRustError, DType,
-    DeviceCopy, LaunchConfig, Result, TypeLayout,
+    DeviceCopy, LaunchConfig, NumericElement, Result, TensorLayout, TensorView, TensorViewMut,
+    TypeLayout,
 };
 
 #[cfg(curust_has_native_bridge)]
@@ -22,12 +23,14 @@ mod native_impl {
         curust_context_last_error, curust_context_synchronize, curust_event_create,
         curust_event_destroy, curust_event_elapsed_ms, curust_event_query, curust_event_record,
         curust_event_synchronize, curust_get_device_count, curust_get_device_info,
-        curust_launch_axpy, curust_launch_vector_add, curust_pinned_alloc, curust_pinned_data,
-        curust_pinned_data_const, curust_pinned_free, curust_stream_create, curust_stream_destroy,
-        curust_stream_last_error, curust_stream_query, curust_stream_synchronize,
-        curust_stream_wait_event, map_raw_status, CurustContext, CurustDeviceBuffer,
-        CurustDeviceInfo, CurustEvent, CurustLaunchConfig, CurustPinnedBuffer, CurustRawStatus,
-        CurustStatus, CurustStream, CurustTypeLayout, CURUST_ABI_VERSION,
+        curust_launch_axpy, curust_launch_axpy_typed, curust_launch_tensor_add,
+        curust_launch_tensor_axpy, curust_launch_vector_add, curust_launch_vector_add_typed,
+        curust_pinned_alloc, curust_pinned_data, curust_pinned_data_const, curust_pinned_free,
+        curust_stream_create, curust_stream_destroy, curust_stream_last_error, curust_stream_query,
+        curust_stream_synchronize, curust_stream_wait_event, map_raw_status, CurustContext,
+        CurustDeviceBuffer, CurustDeviceInfo, CurustEvent, CurustLaunchConfig, CurustPinnedBuffer,
+        CurustRawStatus, CurustScalar, CurustStatus, CurustStream, CurustStridedTensorDesc,
+        CurustTypeLayout, CURUST_ABI_VERSION, CURUST_MAX_TENSOR_RANK,
     };
     use std::ffi::{c_void, CStr};
     use std::marker::PhantomData;
@@ -140,6 +143,43 @@ mod native_impl {
             )));
         }
         Ok(())
+    }
+
+    fn to_ffi_scalar<T: NumericElement>(alpha: T) -> CurustScalar {
+        CurustScalar {
+            dtype: T::DTYPE.as_raw(),
+            reserved: 0,
+            bits: alpha.to_raw_bits(),
+        }
+    }
+
+    fn to_ffi_strided_desc<T: NumericElement>(
+        layout: &TensorLayout,
+    ) -> Result<CurustStridedTensorDesc> {
+        if layout.rank() > CURUST_MAX_TENSOR_RANK {
+            return Err(CuRustError::InvalidInput(format!(
+                "tensor rank {} exceeds CURUST_MAX_TENSOR_RANK ({CURUST_MAX_TENSOR_RANK})",
+                layout.rank()
+            )));
+        }
+        let mut shape = [0u64; CURUST_MAX_TENSOR_RANK];
+        let mut strides = [0i64; CURUST_MAX_TENSOR_RANK];
+        for (d, (&dim, &stride)) in layout
+            .shape()
+            .iter()
+            .zip(layout.strides().iter())
+            .enumerate()
+        {
+            shape[d] = dim as u64;
+            strides[d] = stride as i64;
+        }
+        Ok(CurustStridedTensorDesc {
+            dtype: T::DTYPE.as_raw(),
+            rank: layout.rank() as u32,
+            offset: layout.offset() as u64,
+            shape,
+            strides,
+        })
     }
 
     fn raw_device_info(device_id: i32) -> Result<(usize, CurustDeviceInfo)> {
@@ -448,6 +488,137 @@ mod native_impl {
             // SAFETY: `self.raw`, `a.raw`, `b.raw`, and `out.raw` are valid live handles on `self.device_id`.
             let status =
                 unsafe { curust_launch_vector_add(self.raw, a.raw, b.raw, out.raw, ffi_cfg) };
+            check_status(self.raw, status)
+        }
+
+        /// Launches the typed CUDA AXPY kernel (`y = alpha * x + y`) for any [`NumericElement`].
+        pub fn launch_axpy_typed<T: NumericElement>(
+            &mut self,
+            alpha: T,
+            x: &DeviceBuffer<T>,
+            y: &mut DeviceBuffer<T>,
+            config: LaunchConfig,
+        ) -> Result<()> {
+            validate_launch_config(config)?;
+            validate_device_match(self.device_id, x.device_id(), "x")?;
+            validate_device_match(self.device_id, y.device_id(), "y")?;
+            if x.len() != y.len() {
+                return Err(CuRustError::LengthMismatch {
+                    expected: x.len(),
+                    actual: y.len(),
+                });
+            }
+            let ffi_cfg = CurustLaunchConfig {
+                block_size: config.block_size,
+                grid_size: config.grid_size,
+            };
+            // SAFETY: `self.raw`, `x.raw`, and `y.raw` are valid live handles with matching dtype `T`.
+            let status = unsafe {
+                curust_launch_axpy_typed(self.raw, to_ffi_scalar(alpha), x.raw, y.raw, ffi_cfg)
+            };
+            check_status(self.raw, status)
+        }
+
+        /// Launches the typed CUDA vector addition kernel (`out = a + b`) for any [`NumericElement`].
+        pub fn launch_vector_add_typed<T: NumericElement>(
+            &mut self,
+            a: &DeviceBuffer<T>,
+            b: &DeviceBuffer<T>,
+            out: &mut DeviceBuffer<T>,
+            config: LaunchConfig,
+        ) -> Result<()> {
+            validate_launch_config(config)?;
+            validate_device_match(self.device_id, a.device_id(), "a")?;
+            validate_device_match(self.device_id, b.device_id(), "b")?;
+            validate_device_match(self.device_id, out.device_id(), "out")?;
+            if a.len() != b.len() {
+                return Err(CuRustError::LengthMismatch {
+                    expected: a.len(),
+                    actual: b.len(),
+                });
+            }
+            if a.len() != out.len() {
+                return Err(CuRustError::LengthMismatch {
+                    expected: a.len(),
+                    actual: out.len(),
+                });
+            }
+            let ffi_cfg = CurustLaunchConfig {
+                block_size: config.block_size,
+                grid_size: config.grid_size,
+            };
+            // SAFETY: `self.raw`, `a.raw`, `b.raw`, and `out.raw` are valid live handles with dtype `T`.
+            let status =
+                unsafe { curust_launch_vector_add_typed(self.raw, a.raw, b.raw, out.raw, ffi_cfg) };
+            check_status(self.raw, status)
+        }
+
+        /// Launches strided tensor AXPY (`y = alpha * x + y`) on device buffers.
+        pub fn launch_tensor_axpy<T: NumericElement>(
+            &mut self,
+            alpha: T,
+            x: &DeviceBuffer<T>,
+            x_layout: &TensorLayout,
+            y: &mut DeviceBuffer<T>,
+            y_layout: &TensorLayout,
+            config: LaunchConfig,
+        ) -> Result<()> {
+            validate_launch_config(config)?;
+            validate_device_match(self.device_id, x.device_id(), "x")?;
+            validate_device_match(self.device_id, y.device_id(), "y")?;
+            x_layout.validate_same_shape(y_layout)?;
+            let x_desc = to_ffi_strided_desc::<T>(x_layout)?;
+            let y_desc = to_ffi_strided_desc::<T>(y_layout)?;
+            let ffi_cfg = CurustLaunchConfig {
+                block_size: config.block_size,
+                grid_size: config.grid_size,
+            };
+            // SAFETY: handles and stack-allocated descriptors remain valid for the FFI call.
+            let status = unsafe {
+                curust_launch_tensor_axpy(
+                    self.raw,
+                    to_ffi_scalar(alpha),
+                    x.raw,
+                    &x_desc,
+                    y.raw,
+                    &y_desc,
+                    ffi_cfg,
+                )
+            };
+            check_status(self.raw, status)
+        }
+
+        /// Launches strided tensor addition (`out = a + b`) on device buffers.
+        #[allow(clippy::too_many_arguments)]
+        pub fn launch_tensor_add<T: NumericElement>(
+            &mut self,
+            a: &DeviceBuffer<T>,
+            a_layout: &TensorLayout,
+            b: &DeviceBuffer<T>,
+            b_layout: &TensorLayout,
+            out: &mut DeviceBuffer<T>,
+            out_layout: &TensorLayout,
+            config: LaunchConfig,
+        ) -> Result<()> {
+            validate_launch_config(config)?;
+            validate_device_match(self.device_id, a.device_id(), "a")?;
+            validate_device_match(self.device_id, b.device_id(), "b")?;
+            validate_device_match(self.device_id, out.device_id(), "out")?;
+            a_layout.validate_same_shape(b_layout)?;
+            a_layout.validate_same_shape(out_layout)?;
+            let a_desc = to_ffi_strided_desc::<T>(a_layout)?;
+            let b_desc = to_ffi_strided_desc::<T>(b_layout)?;
+            let out_desc = to_ffi_strided_desc::<T>(out_layout)?;
+            let ffi_cfg = CurustLaunchConfig {
+                block_size: config.block_size,
+                grid_size: config.grid_size,
+            };
+            // SAFETY: handles and stack-allocated descriptors remain valid for the FFI call.
+            let status = unsafe {
+                curust_launch_tensor_add(
+                    self.raw, a.raw, &a_desc, b.raw, &b_desc, out.raw, &out_desc, ffi_cfg,
+                )
+            };
             check_status(self.raw, status)
         }
     }
@@ -880,6 +1051,120 @@ mod native_impl {
                 .map_err(|_| CuRustError::CudaRuntime("CUDA context mutex poisoned".to_owned()))?;
             f(&mut guard)
         }
+
+        /// Executes typed AXPY (`y = alpha * x + y`) for any [`NumericElement`].
+        pub fn axpy_typed<T: NumericElement>(&self, alpha: T, x: &[T], y: &mut [T]) -> Result<()> {
+            if x.len() != y.len() {
+                return Err(CuRustError::LengthMismatch {
+                    expected: x.len(),
+                    actual: y.len(),
+                });
+            }
+            if x.is_empty() {
+                return Ok(());
+            }
+            let cfg = self.launch_config;
+            self.with_context(|ctx| {
+                let mut d_x = ctx.alloc_typed::<T>(x.len())?;
+                let mut d_y = ctx.alloc_typed::<T>(y.len())?;
+                ctx.copy_from_host_typed(&mut d_x, x)?;
+                ctx.copy_from_host_typed(&mut d_y, y)?;
+                ctx.launch_axpy_typed(alpha, &d_x, &mut d_y, cfg)?;
+                ctx.copy_to_host_typed(&d_y, y)?;
+                Ok(())
+            })
+        }
+
+        /// Executes typed vector add (`out = a + b`) for any [`NumericElement`].
+        pub fn vector_add_typed<T: NumericElement>(
+            &self,
+            a: &[T],
+            b: &[T],
+            out: &mut [T],
+        ) -> Result<()> {
+            if a.len() != b.len() {
+                return Err(CuRustError::LengthMismatch {
+                    expected: a.len(),
+                    actual: b.len(),
+                });
+            }
+            if a.len() != out.len() {
+                return Err(CuRustError::LengthMismatch {
+                    expected: a.len(),
+                    actual: out.len(),
+                });
+            }
+            if a.is_empty() {
+                return Ok(());
+            }
+            let cfg = self.launch_config;
+            self.with_context(|ctx| {
+                let mut d_a = ctx.alloc_typed::<T>(a.len())?;
+                let mut d_b = ctx.alloc_typed::<T>(b.len())?;
+                let mut d_out = ctx.alloc_typed::<T>(out.len())?;
+                ctx.copy_from_host_typed(&mut d_a, a)?;
+                ctx.copy_from_host_typed(&mut d_b, b)?;
+                ctx.launch_vector_add_typed(&d_a, &d_b, &mut d_out, cfg)?;
+                ctx.copy_to_host_typed(&d_out, out)?;
+                Ok(())
+            })
+        }
+
+        /// Executes strided tensor AXPY (`y = alpha * x + y`) on equal-shape views.
+        pub fn tensor_axpy<T: NumericElement>(
+            &self,
+            alpha: T,
+            x: &TensorView<'_, T>,
+            y: &mut TensorViewMut<'_, T>,
+        ) -> Result<()> {
+            x.layout().validate_same_shape(y.layout())?;
+            if x.is_empty() {
+                return Ok(());
+            }
+            let cfg = self.launch_config;
+            self.with_context(|ctx| {
+                let mut d_x = ctx.alloc_typed::<T>(x.data().len())?;
+                let mut d_y = ctx.alloc_typed::<T>(y.data().len())?;
+                ctx.copy_from_host_typed(&mut d_x, x.data())?;
+                ctx.copy_from_host_typed(&mut d_y, y.data())?;
+                ctx.launch_tensor_axpy(alpha, &d_x, x.layout(), &mut d_y, y.layout(), cfg)?;
+                ctx.copy_to_host_typed(&d_y, y.data_mut())?;
+                Ok(())
+            })
+        }
+
+        /// Executes strided tensor addition (`out = a + b`) on equal-shape views.
+        pub fn tensor_add<T: NumericElement>(
+            &self,
+            a: &TensorView<'_, T>,
+            b: &TensorView<'_, T>,
+            out: &mut TensorViewMut<'_, T>,
+        ) -> Result<()> {
+            a.layout().validate_same_shape(b.layout())?;
+            a.layout().validate_same_shape(out.layout())?;
+            if a.is_empty() {
+                return Ok(());
+            }
+            let cfg = self.launch_config;
+            self.with_context(|ctx| {
+                let mut d_a = ctx.alloc_typed::<T>(a.data().len())?;
+                let mut d_b = ctx.alloc_typed::<T>(b.data().len())?;
+                let mut d_out = ctx.alloc_typed::<T>(out.data().len())?;
+                ctx.copy_from_host_typed(&mut d_a, a.data())?;
+                ctx.copy_from_host_typed(&mut d_b, b.data())?;
+                ctx.launch_tensor_add(
+                    &d_a,
+                    a.layout(),
+                    &d_b,
+                    b.layout(),
+                    &mut d_out,
+                    out.layout(),
+                    cfg,
+                )?;
+                ctx.copy_to_host_typed(&d_out, out.data_mut())?;
+                Ok(())
+            })
+        }
     }
 
     impl ComputeBackend for CudaBackend {
@@ -1198,6 +1483,52 @@ mod stub_impl {
         ) -> Result<()> {
             Err(unavailable_err())
         }
+
+        pub fn launch_axpy_typed<T: NumericElement>(
+            &mut self,
+            _alpha: T,
+            _x: &DeviceBuffer<T>,
+            _y: &mut DeviceBuffer<T>,
+            _config: LaunchConfig,
+        ) -> Result<()> {
+            Err(unavailable_err())
+        }
+
+        pub fn launch_vector_add_typed<T: NumericElement>(
+            &mut self,
+            _a: &DeviceBuffer<T>,
+            _b: &DeviceBuffer<T>,
+            _out: &mut DeviceBuffer<T>,
+            _config: LaunchConfig,
+        ) -> Result<()> {
+            Err(unavailable_err())
+        }
+
+        pub fn launch_tensor_axpy<T: NumericElement>(
+            &mut self,
+            _alpha: T,
+            _x: &DeviceBuffer<T>,
+            _x_layout: &TensorLayout,
+            _y: &mut DeviceBuffer<T>,
+            _y_layout: &TensorLayout,
+            _config: LaunchConfig,
+        ) -> Result<()> {
+            Err(unavailable_err())
+        }
+
+        #[allow(clippy::too_many_arguments)]
+        pub fn launch_tensor_add<T: NumericElement>(
+            &mut self,
+            _a: &DeviceBuffer<T>,
+            _a_layout: &TensorLayout,
+            _b: &DeviceBuffer<T>,
+            _b_layout: &TensorLayout,
+            _out: &mut DeviceBuffer<T>,
+            _out_layout: &TensorLayout,
+            _config: LaunchConfig,
+        ) -> Result<()> {
+            Err(unavailable_err())
+        }
     }
 
     pub struct CudaBackend;
@@ -1215,6 +1546,42 @@ mod stub_impl {
         where
             F: FnOnce(&mut CudaContext) -> Result<R>,
         {
+            Err(unavailable_err())
+        }
+
+        pub fn axpy_typed<T: NumericElement>(
+            &self,
+            _alpha: T,
+            _x: &[T],
+            _y: &mut [T],
+        ) -> Result<()> {
+            Err(unavailable_err())
+        }
+
+        pub fn vector_add_typed<T: NumericElement>(
+            &self,
+            _a: &[T],
+            _b: &[T],
+            _out: &mut [T],
+        ) -> Result<()> {
+            Err(unavailable_err())
+        }
+
+        pub fn tensor_axpy<T: NumericElement>(
+            &self,
+            _alpha: T,
+            _x: &TensorView<'_, T>,
+            _y: &mut TensorViewMut<'_, T>,
+        ) -> Result<()> {
+            Err(unavailable_err())
+        }
+
+        pub fn tensor_add<T: NumericElement>(
+            &self,
+            _a: &TensorView<'_, T>,
+            _b: &TensorView<'_, T>,
+            _out: &mut TensorViewMut<'_, T>,
+        ) -> Result<()> {
             Err(unavailable_err())
         }
     }

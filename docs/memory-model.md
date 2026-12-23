@@ -53,6 +53,14 @@ All device-transferable types must satisfy:
 ## Host-Device Byte Interpretation Rules
 
 - **Endianness**: CuRust requires a little-endian host (enforced by a compile-time assertion in `crates/core/src/dtype.rs`), matching NVIDIA GPUs.
-- **Floating-point**: IEEE-754 binary32 (`f32` / `float`) and binary64 (`f64` / `double`).
-- **Signed integers**: Two's-complement 32-bit (`i32` / `int32_t`) and 64-bit (`i64` / `int64_t`).
+- **Floating-point**: IEEE-754 binary32 (`f32` / `float`) and binary64 (`f64` / `double`). `axpy` uses `mul_add` on CPU and `fmaf`/`fma` on CUDA (expected parity tolerances: `<= 1e-5` for `f32` `vector_add`, `<= 1e-4` for `f32` `axpy`, `<= 1e-12` for `f64`).
+- **Signed integers**: Two's-complement 32-bit (`i32` / `int32_t`) and 64-bit (`i64` / `int64_t`). On CPU, operations use `wrapping_add` / `wrapping_mul`. On CUDA, signed integer kernels compute in `uint32_t` / `uint64_t` and cast back to signed types to avoid C++ signed-overflow undefined behavior and match Rust bit-for-bit.
 - **Custom structs**: Copied verbatim via `bytemuck::cast_slice`; fields must contain only plain data valid on both host and device (never host pointers or references).
+
+## N-Dimensional Tensors and Views
+
+- **Maximum rank**: `MAX_TENSOR_RANK = 8` (`CURUST_MAX_TENSOR_RANK = 8`).
+- **Strides**: Measured in **elements** (not bytes). `TensorView` accepts positive, zero, and negative strides; `TensorViewMut` rejects any overlapping (aliasing) strides.
+- **Bounds checking**: Rank, shape product, and `offset + sum_d (dim_d - 1) * stride_d` are checked with overflow-safe arithmetic (`i128` in Rust, portable checked `uint64_t` in C++).
+- **Rank-0 scalars & zero-sized tensors**: Rank-0 (`shape = []`, `numel = 1`) addresses `buffer[offset]`. Any zero dimension produces `numel = 0`, requires `offset <= buffer_len`, and executes as a no-op after shape validation.
+- **No broadcasting**: Elementwise tensor `axpy` and `add` require identical shapes across all operands.

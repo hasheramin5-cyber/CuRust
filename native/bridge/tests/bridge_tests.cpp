@@ -374,6 +374,125 @@ void test_typed_buffers_pinned_streams_and_events() {
     CHECK(curust_event_elapsed_ms(&e0_timed, &e0_timed, nullptr) == CURUST_STATUS_NULL_POINTER);
 }
 
+void test_typed_and_strided_tensor_launches() {
+    CurustContext ctx{};
+    ctx.device_id = 0;
+    ctx.max_threads_per_block = 1024;
+    ctx.max_grid_dim_x = 65535;
+    CurustLaunchConfig cfg{256, 0};
+
+    CurustDeviceBuffer f32_buf{};
+    f32_buf.device_id = 0;
+    f32_buf.len = 16;
+    f32_buf.elem_size = sizeof(float);
+    f32_buf.dtype = CURUST_DTYPE_F32;
+
+    CurustDeviceBuffer f64_buf{};
+    f64_buf.device_id = 0;
+    f64_buf.len = 16;
+    f64_buf.elem_size = sizeof(double);
+    f64_buf.dtype = CURUST_DTYPE_F64;
+
+    CurustDeviceBuffer custom_buf{};
+    custom_buf.device_id = 0;
+    custom_buf.len = 4;
+    custom_buf.elem_size = 16;
+    custom_buf.dtype = CURUST_DTYPE_CUSTOM;
+
+    CurustDeviceBuffer other_dev{};
+    other_dev.device_id = 1;
+    other_dev.len = 16;
+    other_dev.elem_size = sizeof(float);
+    other_dev.dtype = CURUST_DTYPE_F32;
+
+    CurustScalar alpha_f32{CURUST_DTYPE_F32, 0u, 0u};
+    CurustScalar alpha_f64{CURUST_DTYPE_F64, 0u, 0u};
+    CurustScalar alpha_custom{CURUST_DTYPE_CUSTOM, 0u, 0u};
+    CurustScalar alpha_bad{0u, 0u, 0u};
+
+    // Custom / unknown / mismatched dtypes and cross-device checks.
+    CHECK(curust_launch_axpy_typed(&ctx, alpha_custom, &custom_buf, &custom_buf, cfg) ==
+          CURUST_STATUS_UNSUPPORTED);
+    CHECK(curust_launch_axpy_typed(&ctx, alpha_bad, &f32_buf, &f32_buf, cfg) ==
+          CURUST_STATUS_INVALID_ARGUMENT);
+    CHECK(curust_launch_axpy_typed(&ctx, alpha_f64, &f32_buf, &f32_buf, cfg) ==
+          CURUST_STATUS_INVALID_ARGUMENT);
+    CHECK(curust_launch_axpy_typed(&ctx, alpha_f32, &other_dev, &f32_buf, cfg) ==
+          CURUST_STATUS_INVALID_ARGUMENT);
+
+    CHECK(curust_launch_vector_add_typed(&ctx, &custom_buf, &custom_buf, &custom_buf, cfg) ==
+          CURUST_STATUS_UNSUPPORTED);
+    CHECK(curust_launch_vector_add_typed(&ctx, &f32_buf, &f64_buf, &f32_buf, cfg) ==
+          CURUST_STATUS_INVALID_ARGUMENT);
+
+    // Strided tensor descriptor validation.
+    CurustStridedTensorDesc empty_desc{};
+    empty_desc.dtype = CURUST_DTYPE_F32;
+    empty_desc.rank = 2u;
+    empty_desc.shape[0] = 3u;
+    empty_desc.shape[1] = 0u;
+    empty_desc.strides[0] = 0;
+    empty_desc.strides[1] = 1;
+    CHECK(curust_launch_tensor_axpy(&ctx, alpha_f32, &f32_buf, &empty_desc, &f32_buf, &empty_desc,
+                                    cfg) == CURUST_STATUS_OK);
+    CHECK(curust_launch_tensor_add(&ctx, &f32_buf, &empty_desc, &f32_buf, &empty_desc, &f32_buf,
+                                   &empty_desc, cfg) == CURUST_STATUS_OK);
+
+    // Rank > MAX_TENSOR_RANK.
+    CurustStridedTensorDesc bad_rank{};
+    bad_rank.dtype = CURUST_DTYPE_F32;
+    bad_rank.rank = CURUST_MAX_TENSOR_RANK + 1u;
+    CHECK(curust_launch_tensor_axpy(&ctx, alpha_f32, &f32_buf, &bad_rank, &f32_buf, &bad_rank,
+                                    cfg) == CURUST_STATUS_INVALID_ARGUMENT);
+
+    // Shape product overflow.
+    CurustStridedTensorDesc overflow_shape{};
+    overflow_shape.dtype = CURUST_DTYPE_F32;
+    overflow_shape.rank = 2u;
+    overflow_shape.shape[0] = std::numeric_limits<uint64_t>::max();
+    overflow_shape.shape[1] = 2u;
+    overflow_shape.strides[0] = 1;
+    overflow_shape.strides[1] = 1;
+    CHECK(curust_launch_tensor_axpy(&ctx, alpha_f32, &f32_buf, &overflow_shape, &f32_buf,
+                                    &overflow_shape, cfg) == CURUST_STATUS_INVALID_ARGUMENT);
+
+    // Out-of-bounds offset/strides and unequal shapes (no broadcasting).
+    CurustStridedTensorDesc oob{};
+    oob.dtype = CURUST_DTYPE_F32;
+    oob.rank = 1u;
+    oob.offset = 10u;
+    oob.shape[0] = 8u;
+    oob.strides[0] = 1;
+    CHECK(curust_launch_tensor_axpy(&ctx, alpha_f32, &f32_buf, &oob, &f32_buf, &oob, cfg) ==
+          CURUST_STATUS_INVALID_ARGUMENT);
+
+    CurustStridedTensorDesc shape_a{};
+    shape_a.dtype = CURUST_DTYPE_F32;
+    shape_a.rank = 2u;
+    shape_a.shape[0] = 2u;
+    shape_a.shape[1] = 3u;
+    shape_a.strides[0] = 3;
+    shape_a.strides[1] = 1;
+
+    CurustStridedTensorDesc shape_b = shape_a;
+    shape_b.shape[0] = 1u;
+    CHECK(curust_launch_tensor_axpy(&ctx, alpha_f32, &f32_buf, &shape_b, &f32_buf, &shape_a, cfg) ==
+          CURUST_STATUS_INVALID_ARGUMENT);
+
+    // Overlapping mutable strides (zero stride).
+    CurustStridedTensorDesc overlap_mut = shape_a;
+    overlap_mut.strides[0] = 0;
+    CurustDeviceBuffer out_buf = f32_buf;
+    CHECK(curust_launch_tensor_axpy(&ctx, alpha_f32, &f32_buf, &shape_a, &out_buf, &overlap_mut,
+                                    cfg) == CURUST_STATUS_INVALID_ARGUMENT);
+    CHECK(curust_launch_tensor_add(&ctx, &f32_buf, &shape_a, &f32_buf, &shape_a, &out_buf,
+                                   &overlap_mut, cfg) == CURUST_STATUS_INVALID_ARGUMENT);
+
+    // Cross-buffer overlap on vector_add (same buffer pointer).
+    CHECK(curust_launch_tensor_add(&ctx, &f32_buf, &shape_a, &out_buf, &shape_a, &f32_buf,
+                                   &shape_a, cfg) == CURUST_STATUS_INVALID_ARGUMENT);
+}
+
 } // namespace
 
 int main() {
@@ -384,6 +503,7 @@ int main() {
     test_null_pointer_guards();
     test_dtype_and_layout_validation();
     test_typed_buffers_pinned_streams_and_events();
+    test_typed_and_strided_tensor_launches();
 
     if (g_failures != 0) {
         std::fprintf(stderr, "curust_bridge_tests: %d failure(s)\n", g_failures);
