@@ -1,24 +1,31 @@
-# CuRust FFI & Ownership Contract
+# CuRust FFI & Ownership Contract (ABI v2)
 
-The FFI boundary between `curust-cuda-backend` (`crates/cuda-backend/src/ffi.rs`) and the C++ bridge (`native/bridge/include/curust_ffi.h`) is designed to prevent undefined behavior, memory leaks, and cross-language unwinding.
+The FFI boundary between `curust-cuda-backend` (`crates/cuda-backend/src/ffi.rs`) and the C++ bridge (`native/bridge/include/curust_ffi.h`) enforces strict single-ownership, exception containment, and verified cross-language layouts.
 
 ## Ownership Rules
 
-1. **Opaque Native Handles**: `CurustContext` and `CurustDeviceBuffer` are incomplete struct types in Rust. Only the C++ bridge allocates and frees them (`curust_context_create`/`curust_context_destroy`, `curust_buffer_alloc`/`curust_buffer_free`).
-2. **RAII in Rust**: `CudaContext` and `CudaDeviceBuffer` implement `Drop` to guarantee deterministic teardown even on early error returns.
-3. **No Arbitrary Heap Transfers**: Neither side transfers ownership of raw `malloc`/`Box`/`std::vector` pointers across the ABI. Host slices (`&[f32]`, `&mut [f32]`) remain owned by Rust; both `curust_buffer_copy_from_host` and `curust_buffer_copy_to_host` synchronize the context stream before returning so borrowed host memory is never accessed after return.
-4. **Device Ownership Checks**: Copy and kernel-launch entry points verify that every buffer's `device_id` matches the target context's `device_id` on both sides of the ABI.
-5. **Checked Size Arithmetic**: Byte-size calculations (`len_elements * elem_size`) use checked multiplication in both Rust (`checked_byte_size`) and C++ (`curust_internal_checked_mul_size`).
-6. **Thread Safety**: `CudaBackend` wraps `CudaContext` in a `std::sync::Mutex<CudaContext>`, serializing stream submissions and error-buffer reads safely across threads.
+1. **Opaque Native Handles**: `CurustContext`, `CurustDeviceBuffer`, `CurustPinnedBuffer`, `CurustStream`, and `CurustEvent` are incomplete struct types in Rust. Only the C++ bridge allocates and frees them.
+2. **Exception-Safe Partial Construction**: Every `curust_*_create` and `curust_*_alloc*` function wraps the newly allocated struct in `std::unique_ptr` with its corresponding destructor deleter until the call succeeds. If any CUDA call fails during initialization, the partial resource is destroyed immediately and `*out_*` remains `nullptr`.
+3. **RAII in Rust (`!Copy`, `!Clone`, `Send`)**:
+   - `CudaContext` -> `curust_context_destroy` (synchronizes and destroys its stream, then deletes handle)
+   - `CudaDeviceBuffer` / `DeviceBuffer<T>` -> `curust_buffer_free` (`cudaSetDevice` + `cudaFree`)
+   - `PinnedBuffer<T>` -> `curust_pinned_free` (`cudaSetDevice` + `cudaFreeHost`; zero-initialized with `memset` immediately after `cudaHostAlloc` so Rust slices never observe uninitialized memory)
+   - `CudaStream` -> `curust_stream_destroy` (synchronizes non-blocking stream, destroys it)
+   - `CudaEvent` -> `curust_event_destroy` (`cudaEventDestroy`)
+   Each `Drop` implementation nulls its raw pointer after releasing it, and every C++ destructor accepts `nullptr` safely and suppresses all exceptions.
+4. **No Arbitrary Heap Transfers**: Neither side transfers ownership of raw `malloc`/`Box`/`std::vector` pointers across the ABI. Host slices (`&[T]`, `&mut [T]`) remain owned by Rust; both host-to-device and device-to-host copies in ABI v2 synchronize the context stream before returning so borrowed host memory is never accessed after return.
+5. **Device Ownership & Type Checks**: Copy, kernel-launch, stream-wait, event-record, and event-elapsed entry points reject cross-device handle mismatches on both sides of the ABI. Legacy `f32` functions reject buffers whose `dtype` is not `CURUST_DTYPE_F32` or `elem_size != 4`.
+6. **Checked Size Arithmetic**: Byte-size calculations (`len_elements * elem_size`) use checked multiplication in both Rust (`checked_byte_size`) and C++ (`curust_internal_checked_mul_size`).
+7. **Thread Safety**: `CudaBackend` wraps `CudaContext` in a `std::sync::Mutex<CudaContext>`, serializing stream submissions and error-buffer reads safely across threads. (Phase 5 replaces the global mutex with a concurrent non-blocking stream pool.)
 
 ## Error & Exception Containment
 
 - Every `extern "C"` function in `curust_bridge.cpp` wraps its implementation in `try { ... } catch (...)` and returns `CURUST_STATUS_INTERNAL_EXCEPTION` on unexpected C++ exceptions.
 - FFI functions return raw `i32` (`CurustRawStatus`) across Rust's `extern "C"` boundary; Rust validates the value via `CurustStatus::try_from` in `ffi::map_raw_status` so unknown integer codes map to `CuRustError::FfiError` without undefined behavior.
-- Rust never panics across FFI; detailed CUDA driver/runtime error messages are stored per-context in `CurustContext::last_error` and retrieved via `curust_context_last_error`.
+- Rust never panics across FFI; detailed CUDA driver/runtime error messages are stored per-context (`curust_context_last_error`) or per-stream (`curust_stream_last_error`).
 
-## ABI Stability
+## ABI Stability & Layout Verification
 
-- `curust_abi_version()` returns `CURUST_ABI_VERSION` (`1`), verified at runtime by `curust-cuda-backend::device_count()`.
-- `static_assert(sizeof(CurustStatus) == sizeof(int32_t))` in C++ and `#[repr(i32)]` in Rust enforce matching status width.
-- All shared structs (`CurustDeviceInfo`, `CurustLaunchConfig`) use `#[repr(C)]` in Rust and fixed-width integer types (`int32_t`, `uint32_t`, `uint64_t`) in C.
+- `curust_abi_version()` returns `CURUST_ABI_VERSION` (`2`), verified at runtime by `curust-cuda-backend::device_count()`.
+- ABI v2 was bumped from v1 to add `max_grid_dim_x` to `CurustDeviceInfo` and introduce `CurustPinnedBuffer`, `CurustStream`, `CurustEvent`, and generic typed device buffer entry points.
+- `static_assert` checks in `curust_bridge.cpp` and unit tests in `crates/cuda-backend/src/ffi.rs` verify `size`, `align`, and every field `offsetof` for `CurustStatus`, `CurustDType`, `CurustDeviceInfo` (`288` bytes, align `8`), `CurustLaunchConfig` (`8` bytes, align `4`), `CurustFieldLayout` (`16` bytes, align `4`), `CurustTypeLayout` (`24` bytes on 64-bit, align `8`), and `CurustSampleParticle` (`24` bytes, align `8`).
