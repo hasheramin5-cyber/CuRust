@@ -79,7 +79,13 @@ CurustStatus curust_buffer_alloc(
 );
 void curust_buffer_free(CurustDeviceBuffer* buf);
 size_t curust_buffer_len(const CurustDeviceBuffer* buf);
+int32_t curust_buffer_device_id(const CurustDeviceBuffer* buf);
 
+/**
+ * Copies len_elements from host memory into dst.
+ * Synchronizes the context stream before returning so borrowed host memory
+ * is safe to mutate or free immediately upon return.
+ */
 CurustStatus curust_buffer_copy_from_host(
     CurustContext* ctx,
     CurustDeviceBuffer* dst,
