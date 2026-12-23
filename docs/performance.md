@@ -1,36 +1,62 @@
 # CuRust Performance & Benchmarking
 
-This document describes CuRust's kernel baseline design and benchmarking methodology. No measured GPU or CPU benchmark numbers are claimed or included here; run `cargo bench -p curust-sdk` on target hardware to collect measurements.
+This document describes CuRust's kernel baseline design, benchmarking methodology, and measured CPU-only results. **No GPU benchmark numbers are included or claimed** because no NVIDIA GPU was available locally or in CI; run `cargo bench -p curust-sdk` on target NVIDIA hardware to collect CUDA measurements.
 
 ## Kernel Design
 
-The representative kernels in `native/cuda/kernels/vector_ops.cu` establish a clean, coalesced baseline:
+The kernels in `native/cuda/kernels/vector_ops.cu` are explicitly instantiated for `float`, `double`, `int32_t`, and `int64_t`:
 
-- **Coalesced Global Memory Access**: Adjacent threads (`threadIdx.x`) access contiguous `float` elements (`idx = blockIdx.x * blockDim.x + threadIdx.x`).
+- **Coalesced Global Memory Access**: Adjacent threads (`threadIdx.x`) access contiguous elements (`idx = blockIdx.x * blockDim.x + threadIdx.x`).
 - **Grid-Stride Loops**: Kernels iterate with stride `blockDim.x * gridDim.x`, supporting arbitrary vector lengths without exceeding hardware grid limits.
-- **`__restrict__` Qualifiers**: Read-only input pointers are annotated with `const float* __restrict__` to enable compiler read-only/non-aliasing optimizations.
-- **Fused Multiply-Add**: `axpy_kernel` uses `fmaf(alpha, x[i], y[i])`, matching Rust's `f32::mul_add` in `CpuBackend`.
+- **`__restrict__` Qualifiers**: Read-only input pointers are annotated with `const T* __restrict__` to enable compiler read-only/non-aliasing optimizations.
+- **Exact Scalar Semantics**: Floating-point `axpy` uses `fmaf`/`fma` matching Rust's `mul_add`; signed integer ops use unsigned wrapping arithmetic matching Rust's `wrapping_mul`/`wrapping_add`.
 
 ## Separated Benchmark Phases
 
 `benches/compute_bench.rs` uses Criterion (`1_024`, `65_536`, and `1_048_576` elements) to isolate each cost component rather than conflating setup, PCIe transfer, and compute:
 
-1. **CPU Baseline**: `cpu_compute/axpy` and `cpu_compute/vector_add`
-2. **Initialization**: `cuda_initialization/context_create_destroy`
-3. **Host-to-Device Transfer**: `cuda_separated_phases/h2d_transfer`
-4. **Kernel Launch (async)**: `cuda_separated_phases/kernel_axpy_launch`
-5. **Kernel Launch + Stream Sync**: `cuda_separated_phases/kernel_axpy_plus_sync`
-6. **Device-to-Host Transfer**: `cuda_separated_phases/d2h_transfer`
-7. **End-to-End**: `cuda_separated_phases/e2e_axpy` (includes allocation, H2D, kernel, and D2H)
+1. **CPU `f32` Baseline**: `cpu_compute/axpy` and `cpu_compute/vector_add`
+2. **CPU Typed & Strided**: `cpu_typed_compute` (`f64`, `i32`, `i64` for `1_024`, `65_536`) and `cpu_strided_tensor/tensor_add_transposed_256x256_f32`
+3. **CUDA Initialization (GPU-gated)**: `cuda_initialization/context_create_destroy`
+4. **CUDA Separated Phases (GPU-gated)**: `h2d_transfer`, `kernel_axpy_launch`, `kernel_axpy_plus_sync`, `d2h_transfer`, `e2e_axpy`
+5. **CUDA Async Pinned & Pooled (GPU-gated)**: `cuda_async_pinned/pinned_h2d_axpy_d2h_synced` (including `wait()` sync) and `cuda_async_pinned/pooled_e2e_axpy`
 
-Run benchmarks with:
+## Measured CPU Results: Phase 0 (`v0.1.0`) vs. Phase 6
 
-```bash
-cargo bench -p curust-sdk
-```
+Full raw outputs and host specs: [docs/benchmarks/baseline.md](benchmarks/baseline.md) and [docs/benchmarks/phase6.md](benchmarks/phase6.md).
+
+| Benchmark | Phase 0 (`v0.1.0`) Median | Phase 6 Median | Delta vs. Phase 0 |
+|---|---|---|---|
+| `cpu_compute/axpy/1024` | `654.50 ns` | `766.21 ns` | `+17.1%` |
+| `cpu_compute/vector_add/1024` | `78.062 ns` | `76.355 ns` | `-2.2%` |
+| `cpu_compute/axpy/65536` | `49.878 µs` | `103.14 µs` | `+106.8%` |
+| `cpu_compute/vector_add/65536` | `6.3781 µs` | `22.332 µs` | `+250.1%` |
+| `cpu_compute/axpy/1048576` | `806.75 µs` | `1.0052 ms` | `+24.6%` |
+| `cpu_compute/vector_add/1048576` | `392.74 µs` | `377.67 µs` | `-3.8%` |
+
+Large positive deltas on `65536` in this run are accompanied by heavy scheduler/host variance observed across identical reruns on Windows 11 with Intel Raptor Lake hybrid P+E cores (for example `axpy/65536` ranging from `42.17 µs` to `103.14 µs` and `vector_add/65536` from `6.97 µs` to `22.33 µs`). The table reports the single full run captured after adding `#[inline]` to `NumericElement` without cherry-picking.
 
 ## Multi-Stream Concurrency vs. Hardware Overlap
 
 Multiple non-blocking CUDA streams enable concurrent submission and remove host-side serialization, and the reusable `DeviceBufferPool` avoids `cudaFree` implicit synchronization. **However, multiple streams do not guarantee hardware kernel overlap** — actual overlap depends on GPU SM/copy-engine utilization, pinned host memory, kernel duration, and driver scheduling.
 
-Do not claim GPU overlap without measuring it on target hardware using a profiler (for example NVIDIA Nsight Systems, `nsys profile --stats=true ...`) or comparing single-stream vs. multi-stream total elapsed wall time including synchronization. As of `v0.5.0`, GPU runtime overlap has **not** been measured locally or in CI.
+Do not claim GPU overlap without measuring it on target hardware using a profiler (for example NVIDIA Nsight Systems, `nsys profile --stats=true ...`) or comparing single-stream vs. multi-stream total elapsed wall time including synchronization. As of `v0.6.0`, GPU runtime overlap has **not** been measured locally or in CI.
+
+## Commands for Real NVIDIA GPU Verification
+
+```bash
+# 1. Require CUDA and run all unit, integration, parity, and stress tests
+CURUST_REQUIRE_CUDA=1 cargo test --workspace -- --nocapture
+
+# 2. Run CUDA memory, race, init, and sync sanitizers against compiled test binaries
+compute-sanitizer --tool memcheck <test-binary>
+compute-sanitizer --tool racecheck <test-binary>
+compute-sanitizer --tool initcheck <test-binary>
+compute-sanitizer --tool synccheck <test-binary>
+
+# 3. Collect real GPU benchmark numbers (including cuda_separated_phases and cuda_async_pinned)
+CURUST_REQUIRE_CUDA=1 cargo bench -p curust-sdk --bench compute_bench
+
+# 4. Profile multi-stream concurrency / overlap
+nsys profile --stats=true CURUST_REQUIRE_CUDA=1 cargo test -p curust-sdk --test hybrid_execution concurrent_stream_pool_and_event_handoff -- --nocapture
+```

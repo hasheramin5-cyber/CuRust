@@ -1742,7 +1742,7 @@ mod native_impl {
             Ok(Self {
                 raw,
                 device_id,
-                timing_enabled,
+                timing_enabled: enable_timing,
             })
         }
 
@@ -2711,6 +2711,70 @@ mod stub_impl {
                 device: src,
             })
         }
+
+        pub fn copy_from_host_typed<T: DeviceCopy>(
+            &mut self,
+            _dst: &mut DeviceBuffer<T>,
+            _src: &[T],
+        ) -> Result<()> {
+            Err(unavailable_err())
+        }
+
+        pub fn copy_to_host_typed<T: DeviceCopy>(
+            &mut self,
+            _src: &DeviceBuffer<T>,
+            _dst: &mut [T],
+        ) -> Result<()> {
+            Err(unavailable_err())
+        }
+
+        pub fn launch_axpy_typed<T: NumericElement>(
+            &mut self,
+            _alpha: T,
+            _x: &DeviceBuffer<T>,
+            _y: &mut DeviceBuffer<T>,
+            _len: usize,
+            _config: LaunchConfig,
+        ) -> Result<()> {
+            Err(unavailable_err())
+        }
+
+        pub fn launch_vector_add_typed<T: NumericElement>(
+            &mut self,
+            _a: &DeviceBuffer<T>,
+            _b: &DeviceBuffer<T>,
+            _out: &mut DeviceBuffer<T>,
+            _len: usize,
+            _config: LaunchConfig,
+        ) -> Result<()> {
+            Err(unavailable_err())
+        }
+
+        pub fn launch_tensor_axpy<T: NumericElement>(
+            &mut self,
+            _alpha: T,
+            _x: &DeviceBuffer<T>,
+            _x_layout: &TensorLayout,
+            _y: &mut DeviceBuffer<T>,
+            _y_layout: &TensorLayout,
+            _config: LaunchConfig,
+        ) -> Result<()> {
+            Err(unavailable_err())
+        }
+
+        #[allow(clippy::too_many_arguments)]
+        pub fn launch_tensor_add<T: NumericElement>(
+            &mut self,
+            _a: &DeviceBuffer<T>,
+            _a_layout: &TensorLayout,
+            _b: &DeviceBuffer<T>,
+            _b_layout: &TensorLayout,
+            _out: &mut DeviceBuffer<T>,
+            _out_layout: &TensorLayout,
+            _config: LaunchConfig,
+        ) -> Result<()> {
+            Err(unavailable_err())
+        }
     }
 
     pub struct CudaEvent {
@@ -3314,21 +3378,25 @@ mod tests {
         assert_eq!(*log2.lock().unwrap(), vec!["sync", "drop_host", "drop_dev"]);
 
         // Case 3: mem::forget only leaks; never frees buffers while in flight.
-        let log3 = Arc::new(Mutex::new(Vec::new()));
-        let p3 = LoggedPending {
-            host: Some(LoggedBuf {
-                name: "drop_host",
+        // Guarded out under Miri so global leak detection stays enabled for all other tests.
+        #[cfg(not(miri))]
+        {
+            let log3 = Arc::new(Mutex::new(Vec::new()));
+            let p3 = LoggedPending {
+                host: Some(LoggedBuf {
+                    name: "drop_host",
+                    log: Arc::clone(&log3),
+                }),
+                device: Some(LoggedBuf {
+                    name: "drop_dev",
+                    log: Arc::clone(&log3),
+                }),
+                synced: false,
                 log: Arc::clone(&log3),
-            }),
-            device: Some(LoggedBuf {
-                name: "drop_dev",
-                log: Arc::clone(&log3),
-            }),
-            synced: false,
-            log: Arc::clone(&log3),
-        };
-        std::mem::forget(p3);
-        assert!(log3.lock().unwrap().is_empty());
+            };
+            std::mem::forget(p3);
+            assert!(log3.lock().unwrap().is_empty());
+        }
     }
 
     #[test]

@@ -14,10 +14,11 @@ This file documents the architecture, build/test commands, safety invariants, an
 | C++ bridge | `native/bridge/src/curust_bridge.cpp` | CUDA lifecycle with exception-safe `unique_ptr` rollback, zero-init pinned memory, exception containment, dtype/layout/strided validation (`static_assert`s, portable checked `uint64_t` math — no `__int128`), parameter/device/overflow checks |
 | C++ bridge tests | `native/bridge/tests/bridge_tests.cpp` | Dependency-free CTest suite verifying ABI v2, overflow, device mismatch, raw status messages, null checks, launch limits, dtype/layout validation, typed/pinned/stream/event handles, and strided tensor checks |
 | CUDA kernels | `native/cuda/include/curust_kernels.cuh`, `native/cuda/kernels/vector_ops.cu` | Explicitly instantiated templated contiguous & strided `axpy`/`vector_add` kernels for `float`, `double`, `int32_t`, `int64_t` (unsigned wrapping int math, `fma`/`fmaf`) |
-| Integration & parity tests | `tests/integration/hybrid_execution.rs`, `tests/correctness/cpu_gpu_parity.rs` | Hybrid dispatch, lifecycle, dtype/layout checks, and CPU/GPU parity tests |
-| Benchmarks | `benches/compute_bench.rs` | Criterion benchmarks (CPU baseline and separated CUDA phases) |
-| Examples | `examples/hybrid_vector_ops.rs` | End-to-end hybrid dispatch example |
-| Docs & status | `docs/architecture.md`, `docs/ffi.md`, `docs/memory-model.md`, `docs/performance.md`, `docs/UPGRADE_STATUS.md`, `docs/benchmarks/baseline.md` | Design docs, memory model, upgrade tracking, raw baseline benchmarks |
+| Integration & parity tests | `tests/integration/hybrid_execution.rs`, `tests/correctness/cpu_gpu_parity.rs` | Hybrid dispatch, lifecycle, dtype/layout checks, multi-threaded stress tests, deterministic strided-layout property tests, and CPU/GPU parity tests |
+| Benchmarks | `benches/compute_bench.rs` | Criterion benchmarks (`cpu_compute`, `cpu_typed_compute`, `cpu_strided_tensor`, and GPU-gated `cuda_initialization`, `cuda_separated_phases`, `cuda_async_pinned`) |
+| Examples | `examples/hybrid_vector_ops.rs`, `examples/typed_strided_tensors.rs` | End-to-end hybrid dispatch and typed/strided tensor examples |
+| CI workflow | `.github/workflows/ci.yml` | `rust-cpu`, `cmake-stub-check`, `cmake-asan-ubsan`, `miri-check`, and `cuda-compile-only` (`nvidia/cuda:12.4.1-devel-ubuntu22.04`, no GPU runtime) |
+| Docs & status | `docs/architecture.md`, `docs/ffi.md`, `docs/memory-model.md`, `docs/performance.md`, `docs/UPGRADE_STATUS.md`, `docs/benchmarks/baseline.md`, `docs/benchmarks/phase6.md` | Design docs, memory model, upgrade tracking, raw baseline and Phase 6 benchmarks |
 
 ## Build and Test Commands
 
@@ -45,7 +46,10 @@ cmd /c '"C:\Program Files\Microsoft Visual Studio\2022\Community\VC\Auxiliary\Bu
 
 ```bash
 CURUST_REQUIRE_CUDA=1 cargo test --workspace -- --nocapture
+CURUST_REQUIRE_CUDA=1 cargo bench -p curust-sdk --bench compute_bench
 ```
+
+For CUDA memory/race checking on real GPU hardware, run `compute-sanitizer --tool memcheck`, `racecheck`, `initcheck`, and `synccheck` against the compiled test binaries.
 
 ## Engineering Rules
 

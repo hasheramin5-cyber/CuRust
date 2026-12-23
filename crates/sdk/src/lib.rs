@@ -36,7 +36,7 @@ impl Default for ExecutorConfig {
 
 enum ActiveBackend {
     Cpu(CpuBackend),
-    Cuda(CudaBackend),
+    Cuda(Box<CudaBackend>),
 }
 
 /// High-level CuRust execution facade supporting hybrid CPU/GPU dispatch.
@@ -62,7 +62,7 @@ impl Executor {
             BackendPreference::Cuda => {
                 let cuda = CudaBackend::with_launch_config(config.device_id, config.launch_config)?;
                 Ok(Self {
-                    backend: ActiveBackend::Cuda(cuda),
+                    backend: ActiveBackend::Cuda(Box::new(cuda)),
                 })
             }
             BackendPreference::Auto => {
@@ -71,7 +71,7 @@ impl Executor {
                         CudaBackend::with_launch_config(config.device_id, config.launch_config)
                     {
                         return Ok(Self {
-                            backend: ActiveBackend::Cuda(cuda),
+                            backend: ActiveBackend::Cuda(Box::new(cuda)),
                         });
                     }
                 }
