@@ -4,6 +4,18 @@ All notable changes to CuRust are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.4.0] - 2026-12-23 (Prerelease — GPU runtime unverified)
+
+### Added
+- Async pinned host-to-device and device-to-host C ABI entry points (`curust_stream_copy_h2d_async`, `curust_stream_copy_d2h_async`, `curust_context_copy_h2d_async`, `curust_context_copy_d2h_async`) with pre-CUDA validation and event completion recording without host blocking.
+- Ownership-transfer async API: `TransferDirection`, `TransferError<T>` (returns both buffers on failure), and `PendingTransfer<T>` (`!Copy`, `!Clone`, `Send`) which owns both `PinnedBuffer<T>` and `DeviceBuffer<T>` while in flight, synchronizes before returning from `wait()` or releasing on `Drop`, and only leaks under `std::mem::forget`.
+- `PinnedBuffer<T>` ergonomics: `from_slice`, `from_slice_on_device`, `copy_from_slice`, `to_vec`, `elem_size`, `byte_len`, `Deref`, and `DerefMut`.
+- Six `compile_fail` doctests proving in-flight ownership invariants (`E0382`/`E0599`), deterministic mock sync/drop-order unit test, GPU-gated round-trip test, and CTest checks for async pinned transfers.
+
+### Verification Status
+- Verified in CPU-only mode (`CURUST_ENABLE_CUDA=OFF`): `cargo fmt`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace -- --nocapture` (including 9/9 `compile_fail` doctests), CMake CPU-stub build, and CTest `curust_bridge_tests`.
+- **GPU runtime unverified**: no NVIDIA GPU or CUDA Toolkit is present locally or in CI.
+
 ## [0.3.0] - 2026-12-23 (Prerelease — GPU runtime unverified)
 
 ### Added
