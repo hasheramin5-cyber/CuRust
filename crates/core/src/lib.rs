@@ -2,6 +2,7 @@ pub mod backend;
 pub mod dtype;
 pub mod error;
 pub mod layout;
+pub mod tensor;
 pub mod validation;
 
 pub use backend::{
@@ -16,6 +17,9 @@ pub use error::{CuRustError, Result};
 pub use layout::{
     _check_contiguous_fields, validate_kernel_dtype, validate_layout_match,
     validate_raw_kernel_dtype, validate_type_layout, FieldLayout, TypeLayout, MAX_SUPPORTED_ALIGN,
+};
+pub use tensor::{
+    HostTensor, MemoryOrder, TensorLayout, TensorView, TensorViewMut, MAX_TENSOR_RANK,
 };
 pub use validation::{
     check_cuda_test_requirement, checked_byte_size, is_env_flag_truthy, validate_axpy_slices,

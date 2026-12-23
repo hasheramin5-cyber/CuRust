@@ -130,26 +130,102 @@ pub trait NumericElement:
 {
     /// ABI-stable dtype tag for this scalar type.
     const DTYPE: DType;
+
+    /// Elementwise addition (`+` for floats, wrapping add for signed integers).
+    fn add_op(self, rhs: Self) -> Self;
+
+    /// Fused multiply-add (`mul_add` for floats, wrapping `self * x + y` for signed integers).
+    fn mul_add_op(self, x: Self, y: Self) -> Self;
+
+    /// Encodes the scalar value into raw 64-bit ABI payload bits.
+    fn to_raw_bits(self) -> u64;
+
+    /// Decodes a scalar value from raw 64-bit ABI payload bits.
+    fn from_raw_bits(bits: u64) -> Self;
 }
 
 impl sealed::Sealed for f32 {}
 impl NumericElement for f32 {
     const DTYPE: DType = DType::F32;
+
+    fn add_op(self, rhs: Self) -> Self {
+        self + rhs
+    }
+
+    fn mul_add_op(self, x: Self, y: Self) -> Self {
+        self.mul_add(x, y)
+    }
+
+    fn to_raw_bits(self) -> u64 {
+        u64::from(self.to_bits())
+    }
+
+    fn from_raw_bits(bits: u64) -> Self {
+        Self::from_bits(bits as u32)
+    }
 }
 
 impl sealed::Sealed for f64 {}
 impl NumericElement for f64 {
     const DTYPE: DType = DType::F64;
+
+    fn add_op(self, rhs: Self) -> Self {
+        self + rhs
+    }
+
+    fn mul_add_op(self, x: Self, y: Self) -> Self {
+        self.mul_add(x, y)
+    }
+
+    fn to_raw_bits(self) -> u64 {
+        self.to_bits()
+    }
+
+    fn from_raw_bits(bits: u64) -> Self {
+        Self::from_bits(bits)
+    }
 }
 
 impl sealed::Sealed for i32 {}
 impl NumericElement for i32 {
     const DTYPE: DType = DType::I32;
+
+    fn add_op(self, rhs: Self) -> Self {
+        self.wrapping_add(rhs)
+    }
+
+    fn mul_add_op(self, x: Self, y: Self) -> Self {
+        self.wrapping_mul(x).wrapping_add(y)
+    }
+
+    fn to_raw_bits(self) -> u64 {
+        u64::from(self as u32)
+    }
+
+    fn from_raw_bits(bits: u64) -> Self {
+        (bits as u32) as Self
+    }
 }
 
 impl sealed::Sealed for i64 {}
 impl NumericElement for i64 {
     const DTYPE: DType = DType::I64;
+
+    fn add_op(self, rhs: Self) -> Self {
+        self.wrapping_add(rhs)
+    }
+
+    fn mul_add_op(self, x: Self, y: Self) -> Self {
+        self.wrapping_mul(x).wrapping_add(y)
+    }
+
+    fn to_raw_bits(self) -> u64 {
+        self as u64
+    }
+
+    fn from_raw_bits(bits: u64) -> Self {
+        bits as Self
+    }
 }
 
 /// Marker trait for types safe to allocate and copy verbatim across host and device memory.
