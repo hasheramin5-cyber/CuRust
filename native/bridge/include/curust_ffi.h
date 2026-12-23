@@ -10,8 +10,10 @@ extern "C" {
 
 /**
  * Stable C ABI version for CuRust native bridge.
+ * Bumped to 2 for typed device buffers, pinned host buffers, streams, events,
+ * and max_grid_dim_x in CurustDeviceInfo.
  */
-#define CURUST_ABI_VERSION 1u
+#define CURUST_ABI_VERSION 2u
 
 /**
  * Maximum alignment guaranteed by CUDA device allocations (cudaMalloc).
@@ -79,7 +81,7 @@ typedef enum CurustStatus {
 } CurustStatus;
 
 /**
- * Fixed-layout device capability descriptor.
+ * Fixed-layout device capability descriptor (288 bytes, align 8, zero padding).
  */
 typedef struct CurustDeviceInfo {
     int32_t device_id;
@@ -87,6 +89,7 @@ typedef struct CurustDeviceInfo {
     int32_t compute_minor;
     int32_t multi_processor_count;
     int32_t max_threads_per_block;
+    int32_t max_grid_dim_x;
     uint64_t total_global_mem_bytes;
     char name[256];
 } CurustDeviceInfo;
@@ -106,6 +109,9 @@ typedef struct CurustLaunchConfig {
  */
 typedef struct CurustContext CurustContext;
 typedef struct CurustDeviceBuffer CurustDeviceBuffer;
+typedef struct CurustPinnedBuffer CurustPinnedBuffer;
+typedef struct CurustStream CurustStream;
+typedef struct CurustEvent CurustEvent;
 
 /* Diagnostics and device discovery */
 uint32_t curust_abi_version(void);
@@ -129,14 +135,22 @@ void curust_context_destroy(CurustContext* ctx);
 CurustStatus curust_context_synchronize(CurustContext* ctx);
 const char* curust_context_last_error(const CurustContext* ctx);
 
-/* Device buffer lifecycle and explicit host/device transfers */
+/* Device buffer lifecycle (f32 legacy + generic typed ABI v2) */
 CurustStatus curust_buffer_alloc(
     CurustContext* ctx,
     size_t len_elements,
     CurustDeviceBuffer** out_buf
 );
+CurustStatus curust_buffer_alloc_typed(
+    CurustContext* ctx,
+    size_t len_elements,
+    const CurustTypeLayout* layout,
+    CurustDeviceBuffer** out_buf
+);
 void curust_buffer_free(CurustDeviceBuffer* buf);
 size_t curust_buffer_len(const CurustDeviceBuffer* buf);
+size_t curust_buffer_elem_size(const CurustDeviceBuffer* buf);
+uint32_t curust_buffer_dtype(const CurustDeviceBuffer* buf);
 int32_t curust_buffer_device_id(const CurustDeviceBuffer* buf);
 
 /**
@@ -156,6 +170,64 @@ CurustStatus curust_buffer_copy_to_host(
     const CurustDeviceBuffer* src,
     float* dst_host,
     size_t len_elements
+);
+
+CurustStatus curust_buffer_copy_from_host_bytes(
+    CurustContext* ctx,
+    CurustDeviceBuffer* dst,
+    const void* src_host,
+    size_t len_elements,
+    const CurustTypeLayout* layout
+);
+
+CurustStatus curust_buffer_copy_to_host_bytes(
+    CurustContext* ctx,
+    const CurustDeviceBuffer* src,
+    void* dst_host,
+    size_t len_elements,
+    const CurustTypeLayout* layout
+);
+
+/* Pinned host buffer lifecycle (zero-initialized on allocation) */
+CurustStatus curust_pinned_alloc(
+    int32_t device_id,
+    size_t len_elements,
+    const CurustTypeLayout* layout,
+    CurustPinnedBuffer** out_buf
+);
+void curust_pinned_free(CurustPinnedBuffer* buf);
+size_t curust_pinned_len(const CurustPinnedBuffer* buf);
+size_t curust_pinned_elem_size(const CurustPinnedBuffer* buf);
+uint32_t curust_pinned_dtype(const CurustPinnedBuffer* buf);
+int32_t curust_pinned_device_id(const CurustPinnedBuffer* buf);
+void* curust_pinned_data(CurustPinnedBuffer* buf);
+const void* curust_pinned_data_const(const CurustPinnedBuffer* buf);
+
+/* Non-blocking CUDA stream lifecycle */
+CurustStatus curust_stream_create(int32_t device_id, CurustStream** out_stream);
+void curust_stream_destroy(CurustStream* stream);
+int32_t curust_stream_device_id(const CurustStream* stream);
+CurustStatus curust_stream_synchronize(CurustStream* stream);
+CurustStatus curust_stream_query(CurustStream* stream, int32_t* out_ready);
+CurustStatus curust_stream_wait_event(CurustStream* stream, const CurustEvent* event);
+const char* curust_stream_last_error(const CurustStream* stream);
+
+/* CUDA event lifecycle */
+CurustStatus curust_event_create(
+    int32_t device_id,
+    int32_t enable_timing,
+    CurustEvent** out_event
+);
+void curust_event_destroy(CurustEvent* event);
+int32_t curust_event_device_id(const CurustEvent* event);
+int32_t curust_event_timing_enabled(const CurustEvent* event);
+CurustStatus curust_event_record(CurustEvent* event, CurustStream* stream);
+CurustStatus curust_event_synchronize(CurustEvent* event);
+CurustStatus curust_event_query(CurustEvent* event, int32_t* out_ready);
+CurustStatus curust_event_elapsed_ms(
+    const CurustEvent* start,
+    const CurustEvent* end,
+    float* out_ms
 );
 
 /* Representative configurable computational kernels */
