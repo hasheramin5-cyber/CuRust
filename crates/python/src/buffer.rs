@@ -270,17 +270,38 @@ impl AcquiredBuffer {
         let offset_bytes = offset_elem
             .checked_mul(itemsize)
             .ok_or_else(|| InvalidInputError::new_err("buffer offset byte overflow"))?;
-        let _storage_bytes = storage_len
+        let storage_bytes = storage_len
             .checked_mul(itemsize)
             .ok_or_else(|| InvalidInputError::new_err("buffer byte span overflow"))?;
+        let raw_len = usize::try_from(acquired.raw.len).map_err(|_| {
+            InvalidInputError::new_err(format!(
+                "invalid negative buffer length {}",
+                acquired.raw.len
+            ))
+        })?;
+        let min_bytes = numel
+            .checked_mul(itemsize)
+            .ok_or_else(|| InvalidInputError::new_err("buffer logical byte length overflow"))?;
+        if raw_len < min_bytes {
+            return Err(InvalidInputError::new_err(format!(
+                "buffer len ({raw_len} bytes) is smaller than logical size ({min_bytes} bytes)"
+            )));
+        }
+        isize::try_from(storage_bytes)
+            .map_err(|_| InvalidInputError::new_err("buffer byte span exceeds isize::MAX"))?;
+        isize::try_from(offset_bytes)
+            .map_err(|_| InvalidInputError::new_err("buffer offset exceeds isize::MAX"))?;
 
         // `raw.buf` points to logical coordinate (0, ..., 0). Shift `base_ptr` backwards by
-        // `offset_bytes` so `offset_elem` addresses `raw.buf` and every valid index is in
-        // `0..storage_len`.
+        // `offset_bytes` while preserving pointer provenance so `offset_elem` addresses `raw.buf`
+        // and every valid index lies in `0..storage_len`.
         let base_addr = buf_addr.checked_sub(offset_bytes).ok_or_else(|| {
             InvalidInputError::new_err("buffer negative stride underflows address")
         })?;
-        let base_ptr = base_addr as *mut u8;
+        // SAFETY: `offset_bytes <= buf_addr` and `offset_bytes <= isize::MAX`.
+        // `base_ptr` stays within the same backing Python buffer allocation because all negative
+        // offsets correspond to elements at lower addresses inside the exported buffer.
+        let base_ptr = unsafe { acquired.raw.buf.cast::<u8>().byte_sub(offset_bytes) };
 
         let layout = if writable {
             TensorLayout::with_strides_mut(shape, strides_elem, offset_elem, storage_len)
@@ -320,9 +341,9 @@ impl Drop for AcquiredBuffer {
     fn drop(&mut self) {
         if self.active {
             self.active = false;
-            Python::with_gil(|_py| {
+            Python::attach(|_py| {
                 // SAFETY: `self.raw` was initialized by a successful `PyObject_GetBuffer` call
-                // and is released exactly once while holding the GIL.
+                // and is released exactly once while attached to the Python runtime.
                 unsafe { ffi::PyBuffer_Release(&mut *self.raw) };
             });
         }
