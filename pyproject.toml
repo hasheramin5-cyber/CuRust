@@ -19,3 +19,4 @@ manifest-path = "crates/python/Cargo.toml"
 python-source = "crates/python/python"
 module-name = "curust._curust"
 features = ["extension-module"]
+sdist-generator = "git"
