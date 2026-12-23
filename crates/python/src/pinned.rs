@@ -1,6 +1,7 @@
 use std::ffi::c_int;
 use std::ptr;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Mutex;
 
 use curust_core::DType;
 use curust_cuda_backend::{
@@ -171,7 +172,7 @@ impl PendingStorage {
 /// underlying handle out into [`PyPendingTransfer`] until `wait()` completes.
 #[pyclass(name = "PinnedBuffer")]
 pub struct PyPinnedBuffer {
-    pub(crate) inner: Option<PinnedStorage>,
+    pub(crate) inner: Mutex<Option<PinnedStorage>>,
     shape_buf: Box<[ffi::Py_ssize_t]>,
     strides_buf: Box<[ffi::Py_ssize_t]>,
     export_count: AtomicUsize,
@@ -182,7 +183,7 @@ impl PyPinnedBuffer {
         let len = storage.len() as ffi::Py_ssize_t;
         let itemsize = storage.dtype().fixed_size().unwrap_or(0) as ffi::Py_ssize_t;
         Self {
-            inner: Some(storage),
+            inner: Mutex::new(Some(storage)),
             shape_buf: Box::new([len]),
             strides_buf: Box::new([itemsize]),
             export_count: AtomicUsize::new(0),
@@ -257,7 +258,7 @@ impl PyPinnedBuffer {
 
     #[getter]
     pub fn in_flight(&self) -> bool {
-        self.inner.is_none()
+        self.inner.lock().map(|g| g.is_none()).unwrap_or(true)
     }
 
     #[getter]
@@ -267,7 +268,11 @@ impl PyPinnedBuffer {
 
     #[getter]
     pub fn len(&self) -> PyResult<usize> {
-        self.inner
+        let guard = self
+            .inner
+            .lock()
+            .map_err(|_| InvalidInputError::new_err("PinnedBuffer mutex poisoned"))?;
+        guard
             .as_ref()
             .map(PinnedStorage::len)
             .ok_or_else(|| InvalidInputError::new_err("PinnedBuffer is in flight or released"))
@@ -279,7 +284,11 @@ impl PyPinnedBuffer {
 
     #[getter]
     pub fn dtype(&self) -> PyResult<PyDType> {
-        self.inner
+        let guard = self
+            .inner
+            .lock()
+            .map_err(|_| InvalidInputError::new_err("PinnedBuffer mutex poisoned"))?;
+        guard
             .as_ref()
             .map(|s| PyDType { inner: s.dtype() })
             .ok_or_else(|| InvalidInputError::new_err("PinnedBuffer is in flight or released"))
@@ -287,7 +296,11 @@ impl PyPinnedBuffer {
 
     #[getter]
     pub fn device_id(&self) -> PyResult<i32> {
-        self.inner
+        let guard = self
+            .inner
+            .lock()
+            .map_err(|_| InvalidInputError::new_err("PinnedBuffer mutex poisoned"))?;
+        guard
             .as_ref()
             .map(PinnedStorage::device_id)
             .ok_or_else(|| InvalidInputError::new_err("PinnedBuffer is in flight or released"))
@@ -310,15 +323,24 @@ impl PyPinnedBuffer {
             ));
         }
         let this = slf.borrow();
-        let storage = this.inner.as_ref().ok_or_else(|| {
-            InvalidInputError::new_err(
-                "PinnedBuffer is currently in flight for an async CUDA transfer",
+        let (dtype, itemsize, byte_len, buf_ptr) = {
+            let guard = this
+                .inner
+                .lock()
+                .map_err(|_| InvalidInputError::new_err("PinnedBuffer mutex poisoned"))?;
+            let storage = guard.as_ref().ok_or_else(|| {
+                InvalidInputError::new_err(
+                    "PinnedBuffer is currently in flight for an async CUDA transfer",
+                )
+            })?;
+            let dtype = storage.dtype();
+            (
+                dtype,
+                dtype.fixed_size().unwrap_or(0) as ffi::Py_ssize_t,
+                storage.byte_len() as ffi::Py_ssize_t,
+                storage.raw_buf_ptr(),
             )
-        })?;
-        let dtype = storage.dtype();
-        let itemsize = dtype.fixed_size().unwrap_or(0) as ffi::Py_ssize_t;
-        let byte_len = storage.byte_len() as ffi::Py_ssize_t;
-        let buf_ptr = storage.raw_buf_ptr();
+        };
 
         // SAFETY: `view` is non-null per caller contract; `shape_buf`/`strides_buf` and the
         // pinned allocation remain valid until `__releasebuffer__` decrements `export_count`.
@@ -360,7 +382,7 @@ impl PyPinnedBuffer {
 /// Typed CUDA device buffer owned by Python.
 #[pyclass(name = "DeviceBuffer")]
 pub struct PyDeviceBuffer {
-    pub(crate) inner: Option<DeviceStorage>,
+    pub(crate) inner: Mutex<Option<DeviceStorage>>,
 }
 
 #[pymethods]
@@ -389,18 +411,22 @@ impl PyDeviceBuffer {
             }
         };
         Ok(Self {
-            inner: Some(storage),
+            inner: Mutex::new(Some(storage)),
         })
     }
 
     #[getter]
     pub fn in_flight(&self) -> bool {
-        self.inner.is_none()
+        self.inner.lock().map(|g| g.is_none()).unwrap_or(true)
     }
 
     #[getter]
     pub fn len(&self) -> PyResult<usize> {
-        self.inner
+        let guard = self
+            .inner
+            .lock()
+            .map_err(|_| InvalidInputError::new_err("DeviceBuffer mutex poisoned"))?;
+        guard
             .as_ref()
             .map(DeviceStorage::len)
             .ok_or_else(|| InvalidInputError::new_err("DeviceBuffer is in flight or released"))
@@ -412,7 +438,11 @@ impl PyDeviceBuffer {
 
     #[getter]
     pub fn dtype(&self) -> PyResult<PyDType> {
-        self.inner
+        let guard = self
+            .inner
+            .lock()
+            .map_err(|_| InvalidInputError::new_err("DeviceBuffer mutex poisoned"))?;
+        guard
             .as_ref()
             .map(|s| PyDType { inner: s.dtype() })
             .ok_or_else(|| InvalidInputError::new_err("DeviceBuffer is in flight or released"))
@@ -420,7 +450,11 @@ impl PyDeviceBuffer {
 
     #[getter]
     pub fn device_id(&self) -> PyResult<i32> {
-        self.inner
+        let guard = self
+            .inner
+            .lock()
+            .map_err(|_| InvalidInputError::new_err("DeviceBuffer mutex poisoned"))?;
+        guard
             .as_ref()
             .map(DeviceStorage::device_id)
             .ok_or_else(|| InvalidInputError::new_err("DeviceBuffer is in flight or released"))
@@ -434,7 +468,7 @@ impl PyDeviceBuffer {
 /// Dropping an unwaited `PendingTransfer` synchronizes the CUDA event before freeing both buffers.
 #[pyclass(name = "PendingTransfer")]
 pub struct PyPendingTransfer {
-    pending: Option<PendingStorage>,
+    pending: Mutex<Option<PendingStorage>>,
     pinned_py: Py<PyPinnedBuffer>,
     device_py: Py<PyDeviceBuffer>,
 }
@@ -443,8 +477,11 @@ pub struct PyPendingTransfer {
 impl PyPendingTransfer {
     #[getter]
     pub fn direction(&self) -> PyResult<&'static str> {
-        let p = self
+        let guard = self
             .pending
+            .lock()
+            .map_err(|_| InvalidInputError::new_err("PendingTransfer mutex poisoned"))?;
+        let p = guard
             .as_ref()
             .ok_or_else(|| InvalidInputError::new_err("PendingTransfer has already completed"))?;
         Ok(match p.direction() {
@@ -455,7 +492,11 @@ impl PyPendingTransfer {
 
     #[getter]
     pub fn len(&self) -> PyResult<usize> {
-        self.pending
+        let guard = self
+            .pending
+            .lock()
+            .map_err(|_| InvalidInputError::new_err("PendingTransfer mutex poisoned"))?;
+        guard
             .as_ref()
             .map(PendingStorage::len)
             .ok_or_else(|| InvalidInputError::new_err("PendingTransfer has already completed"))
@@ -463,15 +504,22 @@ impl PyPendingTransfer {
 
     #[getter]
     pub fn device_id(&self) -> PyResult<i32> {
-        self.pending
+        let guard = self
+            .pending
+            .lock()
+            .map_err(|_| InvalidInputError::new_err("PendingTransfer mutex poisoned"))?;
+        guard
             .as_ref()
             .map(PendingStorage::device_id)
             .ok_or_else(|| InvalidInputError::new_err("PendingTransfer has already completed"))
     }
 
-    pub fn is_ready(&mut self) -> PyResult<bool> {
-        let p = self
+    pub fn is_ready(&self) -> PyResult<bool> {
+        let mut guard = self
             .pending
+            .lock()
+            .map_err(|_| InvalidInputError::new_err("PendingTransfer mutex poisoned"))?;
+        let p = guard
             .as_mut()
             .ok_or_else(|| InvalidInputError::new_err("PendingTransfer has already completed"))?;
         p.is_ready().map_err(map_err)
@@ -479,14 +527,31 @@ impl PyPendingTransfer {
 
     /// Blocks (with the GIL released) until the transfer completes, restores ownership to the
     /// original Python buffer wrappers, and returns `(pinned, device)`.
-    pub fn wait(&mut self, py: Python<'_>) -> PyResult<(Py<PyPinnedBuffer>, Py<PyDeviceBuffer>)> {
-        let pending = self
-            .pending
-            .take()
-            .ok_or_else(|| InvalidInputError::new_err("PendingTransfer has already completed"))?;
+    pub fn wait(&self, py: Python<'_>) -> PyResult<(Py<PyPinnedBuffer>, Py<PyDeviceBuffer>)> {
+        let pending = {
+            let mut guard = self
+                .pending
+                .lock()
+                .map_err(|_| InvalidInputError::new_err("PendingTransfer mutex poisoned"))?;
+            guard.take().ok_or_else(|| {
+                InvalidInputError::new_err("PendingTransfer has already completed")
+            })?
+        };
         let (host_storage, dev_storage) = py.allow_threads(|| pending.wait()).map_err(map_err)?;
-        self.pinned_py.borrow_mut(py).inner = Some(host_storage);
-        self.device_py.borrow_mut(py).inner = Some(dev_storage);
+        *self
+            .pinned_py
+            .borrow(py)
+            .inner
+            .lock()
+            .map_err(|_| InvalidInputError::new_err("PinnedBuffer mutex poisoned"))? =
+            Some(host_storage);
+        *self
+            .device_py
+            .borrow(py)
+            .inner
+            .lock()
+            .map_err(|_| InvalidInputError::new_err("DeviceBuffer mutex poisoned"))? =
+            Some(dev_storage);
         Ok((self.pinned_py.clone_ref(py), self.device_py.clone_ref(py)))
     }
 }
@@ -494,7 +559,7 @@ impl PyPendingTransfer {
 /// Non-blocking CUDA stream exposing GIL-released sync and ownership-transfer async copies.
 #[pyclass(name = "CudaStream")]
 pub struct PyCudaStream {
-    inner: CudaStream,
+    inner: Mutex<CudaStream>,
 }
 
 #[pymethods]
@@ -503,26 +568,41 @@ impl PyCudaStream {
     #[pyo3(signature = (device_id=0))]
     pub fn new(device_id: i32) -> PyResult<Self> {
         let inner = CudaStream::new(device_id).map_err(map_err)?;
-        Ok(Self { inner })
+        Ok(Self {
+            inner: Mutex::new(inner),
+        })
     }
 
     #[getter]
-    pub fn device_id(&self) -> i32 {
-        self.inner.device_id()
+    pub fn device_id(&self) -> PyResult<i32> {
+        let guard = self
+            .inner
+            .lock()
+            .map_err(|_| InvalidInputError::new_err("CudaStream mutex poisoned"))?;
+        Ok(guard.device_id())
     }
 
-    pub fn synchronize(&mut self, py: Python<'_>) -> PyResult<()> {
-        py.allow_threads(|| self.inner.synchronize())
-            .map_err(map_err)
+    pub fn synchronize(&self, py: Python<'_>) -> PyResult<()> {
+        py.allow_threads(|| {
+            let mut guard = self
+                .inner
+                .lock()
+                .map_err(|_| InvalidInputError::new_err("CudaStream mutex poisoned"))?;
+            guard.synchronize().map_err(map_err)
+        })
     }
 
-    pub fn is_ready(&mut self) -> PyResult<bool> {
-        self.inner.is_ready().map_err(map_err)
+    pub fn is_ready(&self) -> PyResult<bool> {
+        let mut guard = self
+            .inner
+            .lock()
+            .map_err(|_| InvalidInputError::new_err("CudaStream mutex poisoned"))?;
+        guard.is_ready().map_err(map_err)
     }
 
     /// Submits an async pinned H2D transfer, taking ownership of both buffers until `wait()`.
     pub fn copy_h2d_async(
-        &mut self,
+        &self,
         py: Python<'_>,
         src: Py<PyPinnedBuffer>,
         dst: Py<PyDeviceBuffer>,
@@ -532,7 +612,7 @@ impl PyCudaStream {
 
     /// Submits an async D2H transfer into pinned host memory, taking ownership until `wait()`.
     pub fn copy_d2h_async(
-        &mut self,
+        &self,
         py: Python<'_>,
         src: Py<PyDeviceBuffer>,
         dst: Py<PyPinnedBuffer>,
@@ -543,27 +623,33 @@ impl PyCudaStream {
 
 impl PyCudaStream {
     fn submit_transfer(
-        &mut self,
+        &self,
         py: Python<'_>,
         pinned_py: Py<PyPinnedBuffer>,
         device_py: Py<PyDeviceBuffer>,
         direction: TransferDirection,
     ) -> PyResult<PyPendingTransfer> {
         let (host_storage, dev_storage) = {
-            let mut pin_ref = pinned_py.borrow_mut(py);
+            let pin_ref = pinned_py.borrow(py);
             if pin_ref.export_count.load(Ordering::Acquire) > 0 {
                 return Err(InvalidInputError::new_err(
                     "PinnedBuffer has active buffer views; release all memoryview/NumPy views before async transfer",
                 ));
             }
-            let mut dev_ref = device_py.borrow_mut(py);
-            let h_dt = pin_ref
+            let mut pin_guard = pin_ref
                 .inner
+                .lock()
+                .map_err(|_| InvalidInputError::new_err("PinnedBuffer mutex poisoned"))?;
+            let dev_ref = device_py.borrow(py);
+            let mut dev_guard = dev_ref
+                .inner
+                .lock()
+                .map_err(|_| InvalidInputError::new_err("DeviceBuffer mutex poisoned"))?;
+            let h_dt = pin_guard
                 .as_ref()
                 .ok_or_else(|| InvalidInputError::new_err("PinnedBuffer is in flight or released"))?
                 .dtype();
-            let d_dt = dev_ref
-                .inner
+            let d_dt = dev_guard
                 .as_ref()
                 .ok_or_else(|| InvalidInputError::new_err("DeviceBuffer is in flight or released"))?
                 .dtype();
@@ -575,92 +661,109 @@ impl PyCudaStream {
                 )));
             }
             (
-                pin_ref.inner.take().expect("checked Some above"),
-                dev_ref.inner.take().expect("checked Some above"),
+                pin_guard.take().expect("checked Some above"),
+                dev_guard.take().expect("checked Some above"),
             )
         };
+
+        let mut stream_guard = self
+            .inner
+            .lock()
+            .map_err(|_| InvalidInputError::new_err("CudaStream mutex poisoned"))?;
 
         let result: Result<
             PendingStorage,
             (curust_core::CuRustError, PinnedStorage, DeviceStorage),
         > = match (direction, host_storage, dev_storage) {
-            (TransferDirection::HostToDevice, PinnedStorage::F32(h), DeviceStorage::F32(d)) => self
-                .inner
-                .copy_h2d_async(h, d)
-                .map(PendingStorage::F32)
-                .map_err(|e| {
-                    let (err, h, d) = e.into_parts();
-                    (err, PinnedStorage::F32(h), DeviceStorage::F32(d))
-                }),
-            (TransferDirection::DeviceToHost, PinnedStorage::F32(h), DeviceStorage::F32(d)) => self
-                .inner
-                .copy_d2h_async(d, h)
-                .map(PendingStorage::F32)
-                .map_err(|e| {
-                    let (err, h, d) = e.into_parts();
-                    (err, PinnedStorage::F32(h), DeviceStorage::F32(d))
-                }),
-            (TransferDirection::HostToDevice, PinnedStorage::F64(h), DeviceStorage::F64(d)) => self
-                .inner
-                .copy_h2d_async(h, d)
-                .map(PendingStorage::F64)
-                .map_err(|e| {
-                    let (err, h, d) = e.into_parts();
-                    (err, PinnedStorage::F64(h), DeviceStorage::F64(d))
-                }),
-            (TransferDirection::DeviceToHost, PinnedStorage::F64(h), DeviceStorage::F64(d)) => self
-                .inner
-                .copy_d2h_async(d, h)
-                .map(PendingStorage::F64)
-                .map_err(|e| {
-                    let (err, h, d) = e.into_parts();
-                    (err, PinnedStorage::F64(h), DeviceStorage::F64(d))
-                }),
-            (TransferDirection::HostToDevice, PinnedStorage::I32(h), DeviceStorage::I32(d)) => self
-                .inner
-                .copy_h2d_async(h, d)
-                .map(PendingStorage::I32)
-                .map_err(|e| {
-                    let (err, h, d) = e.into_parts();
-                    (err, PinnedStorage::I32(h), DeviceStorage::I32(d))
-                }),
-            (TransferDirection::DeviceToHost, PinnedStorage::I32(h), DeviceStorage::I32(d)) => self
-                .inner
-                .copy_d2h_async(d, h)
-                .map(PendingStorage::I32)
-                .map_err(|e| {
-                    let (err, h, d) = e.into_parts();
-                    (err, PinnedStorage::I32(h), DeviceStorage::I32(d))
-                }),
-            (TransferDirection::HostToDevice, PinnedStorage::I64(h), DeviceStorage::I64(d)) => self
-                .inner
-                .copy_h2d_async(h, d)
-                .map(PendingStorage::I64)
-                .map_err(|e| {
-                    let (err, h, d) = e.into_parts();
-                    (err, PinnedStorage::I64(h), DeviceStorage::I64(d))
-                }),
-            (TransferDirection::DeviceToHost, PinnedStorage::I64(h), DeviceStorage::I64(d)) => self
-                .inner
-                .copy_d2h_async(d, h)
-                .map(PendingStorage::I64)
-                .map_err(|e| {
-                    let (err, h, d) = e.into_parts();
-                    (err, PinnedStorage::I64(h), DeviceStorage::I64(d))
-                }),
+            (TransferDirection::HostToDevice, PinnedStorage::F32(h), DeviceStorage::F32(d)) => {
+                stream_guard
+                    .copy_h2d_async(h, d)
+                    .map(PendingStorage::F32)
+                    .map_err(|e| {
+                        let (err, h, d) = e.into_parts();
+                        (err, PinnedStorage::F32(h), DeviceStorage::F32(d))
+                    })
+            }
+            (TransferDirection::DeviceToHost, PinnedStorage::F32(h), DeviceStorage::F32(d)) => {
+                stream_guard
+                    .copy_d2h_async(d, h)
+                    .map(PendingStorage::F32)
+                    .map_err(|e| {
+                        let (err, h, d) = e.into_parts();
+                        (err, PinnedStorage::F32(h), DeviceStorage::F32(d))
+                    })
+            }
+            (TransferDirection::HostToDevice, PinnedStorage::F64(h), DeviceStorage::F64(d)) => {
+                stream_guard
+                    .copy_h2d_async(h, d)
+                    .map(PendingStorage::F64)
+                    .map_err(|e| {
+                        let (err, h, d) = e.into_parts();
+                        (err, PinnedStorage::F64(h), DeviceStorage::F64(d))
+                    })
+            }
+            (TransferDirection::DeviceToHost, PinnedStorage::F64(h), DeviceStorage::F64(d)) => {
+                stream_guard
+                    .copy_d2h_async(d, h)
+                    .map(PendingStorage::F64)
+                    .map_err(|e| {
+                        let (err, h, d) = e.into_parts();
+                        (err, PinnedStorage::F64(h), DeviceStorage::F64(d))
+                    })
+            }
+            (TransferDirection::HostToDevice, PinnedStorage::I32(h), DeviceStorage::I32(d)) => {
+                stream_guard
+                    .copy_h2d_async(h, d)
+                    .map(PendingStorage::I32)
+                    .map_err(|e| {
+                        let (err, h, d) = e.into_parts();
+                        (err, PinnedStorage::I32(h), DeviceStorage::I32(d))
+                    })
+            }
+            (TransferDirection::DeviceToHost, PinnedStorage::I32(h), DeviceStorage::I32(d)) => {
+                stream_guard
+                    .copy_d2h_async(d, h)
+                    .map(PendingStorage::I32)
+                    .map_err(|e| {
+                        let (err, h, d) = e.into_parts();
+                        (err, PinnedStorage::I32(h), DeviceStorage::I32(d))
+                    })
+            }
+            (TransferDirection::HostToDevice, PinnedStorage::I64(h), DeviceStorage::I64(d)) => {
+                stream_guard
+                    .copy_h2d_async(h, d)
+                    .map(PendingStorage::I64)
+                    .map_err(|e| {
+                        let (err, h, d) = e.into_parts();
+                        (err, PinnedStorage::I64(h), DeviceStorage::I64(d))
+                    })
+            }
+            (TransferDirection::DeviceToHost, PinnedStorage::I64(h), DeviceStorage::I64(d)) => {
+                stream_guard
+                    .copy_d2h_async(d, h)
+                    .map(PendingStorage::I64)
+                    .map_err(|e| {
+                        let (err, h, d) = e.into_parts();
+                        (err, PinnedStorage::I64(h), DeviceStorage::I64(d))
+                    })
+            }
             _ => unreachable!("dtype equality already verified"),
         };
 
         match result {
             Ok(pending) => Ok(PyPendingTransfer {
-                pending: Some(pending),
+                pending: Mutex::new(Some(pending)),
                 pinned_py,
                 device_py,
             }),
             Err((err, h, d)) => {
                 // Restore both buffers cleanly on submission failure.
-                pinned_py.borrow_mut(py).inner = Some(h);
-                device_py.borrow_mut(py).inner = Some(d);
+                if let Ok(mut g) = pinned_py.borrow(py).inner.lock() {
+                    *g = Some(h);
+                }
+                if let Ok(mut g) = device_py.borrow(py).inner.lock() {
+                    *g = Some(d);
+                }
                 Err(map_err(err))
             }
         }
