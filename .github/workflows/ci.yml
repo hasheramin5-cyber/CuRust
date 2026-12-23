@@ -118,3 +118,13 @@ jobs:
         run: |
           python -m pytest crates/python/tests -v
           python examples/python_hybrid_ops.py
+
+  cargo-deny:
+    name: Cargo Deny (Advisories, Licenses, Sources)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Run cargo-deny
+        uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          command: check advisories licenses sources

@@ -1,0 +1,33 @@
+# yaml-language-server: $schema=https://coderabbit.ai/integrations/schema.v2.json
+language: "en-US"
+tone_instructions: "Be direct, concise, and factual. Flag concrete risks to safety, ABI, and builds without softening. Note that AI review is advisory only; CI checks are the merge gate."
+
+reviews:
+  profile: "assertive"
+  high_level_summary: true
+  auto_review:
+    enabled: true
+    drafts: false
+  path_instructions:
+    - path: "**/*"
+      instructions: |
+        Every review, including dependency bumps (Dependabot PRs), MUST include these three clearly labeled sections:
+        1. **Verdict**: exactly one of `MERGE`, `NEEDS CHANGES`, or `DO NOT MERGE`.
+        2. **What Could Break**: explicitly assess impact on each of:
+           - `public API`
+           - `FFI/ABI`
+           - `unsafe code`
+           - `CPU-only build`
+           - `Python package`
+           - `downstream users`
+        3. **Coding-Agent Prompt**: a short, copy-pasteable prompt block describing concrete fixes and verification commands to hand to a coding agent (or `None — ready to merge.` if the verdict is `MERGE`).
+        State clearly that this review is advisory only; required GitHub Actions CI checks are the merge gate.
+    - path: "native/**"
+      instructions: |
+        Check that all `extern "C"` entry points catch C++ exceptions (`catch (...)` returning `CURUST_STATUS_INTERNAL_EXCEPTION`), keep `curust_ffi.h` ABI v2 layouts and `static_assert`s aligned with `crates/cuda-backend/src/ffi.rs`, preserve CPU-only stub builds (`CURUST_ENABLE_CUDA=OFF`), and remind the author that CI has no GPU so `scripts/verify_gpu.sh` is required before merging.
+    - path: "crates/cuda-backend/**"
+      instructions: |
+        Check every `unsafe` block has a true `SAFETY` invariant comment, raw status codes go through `CurustStatus::try_from`, device IDs and checked byte sizes are validated, `Send`/`Sync` bounds remain sound (no unguarded `!Sync` CUDA handles), and remind the author that CI has no GPU so `scripts/verify_gpu.sh` is required before merging.
+    - path: "crates/python/**"
+      instructions: |
+        Check PEP 3118 buffer-protocol safety (`raw.len`, `isize::MAX`, alignment, pointer provenance, overlap/disjoint checks), `py.detach` GIL-release soundness, and `Send`/`Sync` wrappers on CUDA handles. If pinned memory or stream code (`pinned.rs`, `buffer.rs`, or pinned/stream tests) changed, remind the author to run `scripts/verify_gpu.sh` on a GPU host before merging.
