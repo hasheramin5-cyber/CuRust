@@ -537,7 +537,7 @@ impl PyPendingTransfer {
                 InvalidInputError::new_err("PendingTransfer has already completed")
             })?
         };
-        let (host_storage, dev_storage) = py.allow_threads(|| pending.wait()).map_err(map_err)?;
+        let (host_storage, dev_storage) = py.detach(|| pending.wait()).map_err(map_err)?;
         *self
             .pinned_py
             .borrow(py)
@@ -583,7 +583,7 @@ impl PyCudaStream {
     }
 
     pub fn synchronize(&self, py: Python<'_>) -> PyResult<()> {
-        py.allow_threads(|| {
+        py.detach(|| {
             let mut guard = self
                 .inner
                 .lock()

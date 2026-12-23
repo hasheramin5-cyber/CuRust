@@ -14,22 +14,23 @@ use crate::error::{map_err, register_exceptions, InvalidInputError, UnsupportedE
 use crate::pinned::{PyCudaStream, PyDeviceBuffer, PyPendingTransfer, PyPinnedBuffer};
 use crate::tensor::{PyDType, PyTensor};
 
-/// Wrapper allowing raw pointers derived from live, GIL-pinned, non-overlapping `AcquiredBuffer`s
-/// to be moved into `py.allow_threads` while the owning `AcquiredBuffer` stays on the caller stack.
+/// Wrapper allowing raw pointers derived from live, runtime-pinned, non-overlapping `AcquiredBuffer`s
+/// to be moved into `py.detach` while the owning `AcquiredBuffer` stays on the caller stack.
 #[derive(Clone, Copy)]
 struct SendPtr<T>(*mut T);
 
 // SAFETY: Only constructed inside `dispatch_axpy` / `dispatch_vector_add` where the underlying
-// `AcquiredBuffer`s outlive `py.allow_threads`, writable buffers are verified disjoint from all
+// `AcquiredBuffer`s outlive `py.detach`, writable buffers are verified disjoint from all
 // inputs and free of internal overlap, and the calling thread waits for completion before dropping
 // the `AcquiredBuffer`s.
 unsafe impl<T: Send> Send for SendPtr<T> {}
 
-fn extract_scalar<T>(alpha: &Bound<'_, PyAny>) -> PyResult<T>
+fn extract_scalar<'a, 'py, T>(alpha: &'a Bound<'py, PyAny>) -> PyResult<T>
 where
-    T: NumericElement + for<'a> FromPyObject<'a>,
+    T: NumericElement + FromPyObject<'a, 'py>,
+    T::Error: Into<PyErr>,
 {
-    alpha.extract::<T>()
+    alpha.extract::<T>().map_err(Into::into)
 }
 
 fn dispatch_axpy<T>(
@@ -60,7 +61,7 @@ where
     if x_layout.is_contiguous() && y_layout.is_contiguous() {
         let xo = x_layout.offset();
         let yo = y_layout.offset();
-        py.allow_threads(move || {
+        py.detach(move || {
             let x_raw = x_ptr;
             let y_raw = y_ptr;
             // SAFETY: `x_buf` and `y_buf` stay alive on the caller stack, do not overlap,
@@ -72,7 +73,7 @@ where
         })
         .map_err(map_err)
     } else {
-        py.allow_threads(move || {
+        py.detach(move || {
             let x_raw = x_ptr;
             let y_raw = y_ptr;
             // SAFETY: `x_buf` and `y_buf` stay alive and disjoint; layouts were validated.
@@ -130,7 +131,7 @@ fn dispatch_vector_add<T: NumericElement>(
         let ao = a_layout.offset();
         let bo = b_layout.offset();
         let oo = out_layout.offset();
-        py.allow_threads(move || {
+        py.detach(move || {
             let a_raw = a_ptr;
             let b_raw = b_ptr;
             let out_raw = out_ptr;
@@ -148,7 +149,7 @@ fn dispatch_vector_add<T: NumericElement>(
         })
         .map_err(map_err)
     } else {
-        py.allow_threads(move || {
+        py.detach(move || {
             let a_raw = a_ptr;
             let b_raw = b_ptr;
             let out_raw = out_ptr;

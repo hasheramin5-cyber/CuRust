@@ -11,7 +11,7 @@ use crate::buffer::{copy_to_contiguous_vec, dtype_to_pep3118, AcquiredBuffer};
 use crate::error::{map_err, InvalidInputError, UnsupportedError};
 
 /// Numeric element type supported by CuRust kernels and tensors.
-#[pyclass(name = "DType", frozen, eq)]
+#[pyclass(name = "DType", frozen, eq, from_py_object)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PyDType {
     pub inner: DType,
