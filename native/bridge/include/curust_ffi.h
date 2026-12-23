@@ -14,6 +14,54 @@ extern "C" {
 #define CURUST_ABI_VERSION 1u
 
 /**
+ * Maximum alignment guaranteed by CUDA device allocations (cudaMalloc).
+ */
+#define CURUST_MAX_SUPPORTED_ALIGN 256u
+
+/**
+ * Stable element data type tags shared across Rust, C++, and CUDA.
+ * Value 0 is reserved as invalid.
+ */
+typedef enum CurustDType {
+    CURUST_DTYPE_F32 = 1,
+    CURUST_DTYPE_F64 = 2,
+    CURUST_DTYPE_I32 = 3,
+    CURUST_DTYPE_I64 = 4,
+    CURUST_DTYPE_CUSTOM = 100
+} CurustDType;
+
+/**
+ * ABI-aligned layout descriptor for a single field in a custom struct.
+ */
+typedef struct CurustFieldLayout {
+    uint32_t dtype;
+    uint32_t offset;
+    uint32_t size;
+    uint32_t align;
+} CurustFieldLayout;
+
+/**
+ * Runtime layout descriptor for a numeric scalar or custom Pod struct.
+ */
+typedef struct CurustTypeLayout {
+    uint32_t dtype;
+    uint32_t size;
+    uint32_t align;
+    uint32_t field_count;
+    const CurustFieldLayout* fields;
+} CurustTypeLayout;
+
+/**
+ * Reference cross-language layout verification struct (24 bytes, align 8, zero padding).
+ */
+typedef struct CurustSampleParticle {
+    float x;
+    float y;
+    double mass;
+    int64_t id;
+} CurustSampleParticle;
+
+/**
  * Status codes returned across the C ABI boundary.
  * No C++ exceptions or Rust panics may cross this boundary.
  */
@@ -64,6 +112,16 @@ uint32_t curust_abi_version(void);
 CurustStatus curust_get_device_count(int32_t* out_count);
 CurustStatus curust_get_device_info(int32_t device_id, CurustDeviceInfo* out_info);
 const char* curust_status_message(CurustStatus status);
+
+/* Data type and layout validation */
+size_t curust_dtype_size(uint32_t dtype);
+size_t curust_dtype_align(uint32_t dtype);
+CurustStatus curust_validate_kernel_dtype(uint32_t dtype);
+CurustStatus curust_validate_type_layout(const CurustTypeLayout* layout);
+CurustStatus curust_compare_type_layouts(
+    const CurustTypeLayout* expected,
+    const CurustTypeLayout* actual
+);
 
 /* Context lifecycle */
 CurustStatus curust_context_create(int32_t device_id, CurustContext** out_ctx);

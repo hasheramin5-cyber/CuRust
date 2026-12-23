@@ -151,3 +151,81 @@ fn cross_device_buffer_mismatch_is_rejected() {
         Err(CuRustError::InvalidInput(_))
     ));
 }
+
+#[test]
+fn dtype_and_custom_pod_layout_validation_works() {
+    use curust_sdk::{
+        as_device_bytes, as_device_bytes_mut, assert_device_layout, validate_kernel_dtype,
+        validate_type_layout_ffi, DType, FieldLayout, TypeLayout,
+    };
+
+    #[repr(C)]
+    #[derive(Debug, Clone, Copy, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
+    struct Particle {
+        x: f32,
+        y: f32,
+        mass: f64,
+        id: i64,
+    }
+
+    assert_device_layout!(
+        Particle,
+        size = 24,
+        align = 8,
+        fields = [
+            x: f32 => 0,
+            y: f32 => 4,
+            mass: f64 => 8,
+            id: i64 => 16,
+        ]
+    );
+
+    let layout = TypeLayout::for_custom_with_fields::<Particle>(vec![
+        FieldLayout {
+            dtype: DType::F32.as_raw(),
+            offset: 0,
+            size: 4,
+            align: 4,
+        },
+        FieldLayout {
+            dtype: DType::F32.as_raw(),
+            offset: 4,
+            size: 4,
+            align: 4,
+        },
+        FieldLayout {
+            dtype: DType::F64.as_raw(),
+            offset: 8,
+            size: 8,
+            align: 8,
+        },
+        FieldLayout {
+            dtype: DType::I64.as_raw(),
+            offset: 16,
+            size: 8,
+            align: 8,
+        },
+    ])
+    .unwrap();
+
+    assert!(validate_type_layout_ffi(&layout).is_ok());
+    assert!(matches!(
+        validate_kernel_dtype(layout.dtype),
+        Err(CuRustError::Unsupported(_))
+    ));
+
+    let src = [Particle {
+        x: 1.0,
+        y: -2.0,
+        mass: 3.5,
+        id: 42,
+    }];
+    let mut dst = [Particle {
+        x: 0.0,
+        y: 0.0,
+        mass: 0.0,
+        id: 0,
+    }];
+    as_device_bytes_mut(&mut dst).copy_from_slice(as_device_bytes(&src));
+    assert_eq!(dst, src);
+}

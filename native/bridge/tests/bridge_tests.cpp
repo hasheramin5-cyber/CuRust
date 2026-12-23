@@ -164,6 +164,103 @@ void test_null_pointer_guards() {
                                    CurustLaunchConfig{256, 0}) == CURUST_STATUS_NULL_POINTER);
 }
 
+void test_dtype_and_layout_validation() {
+    CHECK(curust_dtype_size(CURUST_DTYPE_F32) == 4u);
+    CHECK(curust_dtype_align(CURUST_DTYPE_F32) == 4u);
+    CHECK(curust_dtype_size(CURUST_DTYPE_F64) == 8u);
+    CHECK(curust_dtype_align(CURUST_DTYPE_F64) == 8u);
+    CHECK(curust_dtype_size(CURUST_DTYPE_I32) == 4u);
+    CHECK(curust_dtype_align(CURUST_DTYPE_I32) == 4u);
+    CHECK(curust_dtype_size(CURUST_DTYPE_I64) == 8u);
+    CHECK(curust_dtype_align(CURUST_DTYPE_I64) == 8u);
+    CHECK(curust_dtype_size(CURUST_DTYPE_CUSTOM) == 0u);
+    CHECK(curust_dtype_size(0u) == 0u);
+
+    CHECK(curust_validate_kernel_dtype(CURUST_DTYPE_F32) == CURUST_STATUS_OK);
+    CHECK(curust_validate_kernel_dtype(CURUST_DTYPE_F64) == CURUST_STATUS_OK);
+    CHECK(curust_validate_kernel_dtype(CURUST_DTYPE_I32) == CURUST_STATUS_OK);
+    CHECK(curust_validate_kernel_dtype(CURUST_DTYPE_I64) == CURUST_STATUS_OK);
+    CHECK(curust_validate_kernel_dtype(CURUST_DTYPE_CUSTOM) == CURUST_STATUS_UNSUPPORTED);
+    CHECK(curust_validate_kernel_dtype(0u) == CURUST_STATUS_INVALID_ARGUMENT);
+    CHECK(curust_validate_kernel_dtype(999u) == CURUST_STATUS_INVALID_ARGUMENT);
+
+    CHECK(curust_validate_type_layout(nullptr) == CURUST_STATUS_NULL_POINTER);
+    CHECK(curust_compare_type_layouts(nullptr, nullptr) == CURUST_STATUS_NULL_POINTER);
+
+    // Valid scalar layout.
+    CurustTypeLayout f32_layout{CURUST_DTYPE_F32, 4u, 4u, 0u, nullptr};
+    CHECK(curust_validate_type_layout(&f32_layout) == CURUST_STATUS_OK);
+
+    // Invalid scalar size.
+    CurustTypeLayout bad_f32{CURUST_DTYPE_F32, 8u, 4u, 0u, nullptr};
+    CHECK(curust_validate_type_layout(&bad_f32) == CURUST_STATUS_INVALID_ARGUMENT);
+
+    // ZST, zero align, non-power-of-two align, >256 align, unaligned size.
+    CurustTypeLayout zst{CURUST_DTYPE_CUSTOM, 0u, 1u, 0u, nullptr};
+    CHECK(curust_validate_type_layout(&zst) == CURUST_STATUS_INVALID_ARGUMENT);
+    CurustTypeLayout align0{CURUST_DTYPE_CUSTOM, 4u, 0u, 0u, nullptr};
+    CHECK(curust_validate_type_layout(&align0) == CURUST_STATUS_INVALID_ARGUMENT);
+    CurustTypeLayout align3{CURUST_DTYPE_CUSTOM, 6u, 3u, 0u, nullptr};
+    CHECK(curust_validate_type_layout(&align3) == CURUST_STATUS_INVALID_ARGUMENT);
+    CurustTypeLayout align512{CURUST_DTYPE_CUSTOM, 512u, 512u, 0u, nullptr};
+    CHECK(curust_validate_type_layout(&align512) == CURUST_STATUS_INVALID_ARGUMENT);
+    CurustTypeLayout unaligned_size{CURUST_DTYPE_CUSTOM, 10u, 4u, 0u, nullptr};
+    CHECK(curust_validate_type_layout(&unaligned_size) == CURUST_STATUS_INVALID_ARGUMENT);
+
+    // Unknown dtype (including reserved 0).
+    CurustTypeLayout zero_dtype{0u, 4u, 4u, 0u, nullptr};
+    CHECK(curust_validate_type_layout(&zero_dtype) == CURUST_STATUS_INVALID_ARGUMENT);
+
+    // Null fields pointer with non-zero field_count.
+    CurustTypeLayout missing_fields{CURUST_DTYPE_CUSTOM, 8u, 4u, 1u, nullptr};
+    CHECK(curust_validate_type_layout(&missing_fields) == CURUST_STATUS_NULL_POINTER);
+
+    // Valid CurustSampleParticle field layout.
+    CurustFieldLayout particle_fields[4] = {
+        {CURUST_DTYPE_F32, 0u, 4u, 4u},
+        {CURUST_DTYPE_F32, 4u, 4u, 4u},
+        {CURUST_DTYPE_F64, 8u, 8u, 8u},
+        {CURUST_DTYPE_I64, 16u, 8u, 8u},
+    };
+    CurustTypeLayout particle_layout{CURUST_DTYPE_CUSTOM, 24u, 8u, 4u, particle_fields};
+    CHECK(curust_validate_type_layout(&particle_layout) == CURUST_STATUS_OK);
+    CHECK(curust_compare_type_layouts(&particle_layout, &particle_layout) == CURUST_STATUS_OK);
+
+    // Interior padding gap.
+    CurustFieldLayout gap_fields[2] = {
+        {CURUST_DTYPE_F32, 0u, 4u, 4u},
+        {CURUST_DTYPE_F64, 8u, 8u, 8u},
+    };
+    CurustTypeLayout gap_layout{CURUST_DTYPE_CUSTOM, 16u, 8u, 2u, gap_fields};
+    CHECK(curust_validate_type_layout(&gap_layout) == CURUST_STATUS_INVALID_ARGUMENT);
+
+    // Trailing padding.
+    CurustFieldLayout trailing_fields[1] = {
+        {CURUST_DTYPE_F64, 0u, 8u, 8u},
+    };
+    CurustTypeLayout trailing_layout{CURUST_DTYPE_CUSTOM, 16u, 8u, 1u, trailing_fields};
+    CHECK(curust_validate_type_layout(&trailing_layout) == CURUST_STATUS_INVALID_ARGUMENT);
+
+    // Overlapping fields.
+    CurustFieldLayout overlap_fields[2] = {
+        {CURUST_DTYPE_F32, 0u, 4u, 4u},
+        {CURUST_DTYPE_F32, 2u, 4u, 4u},
+    };
+    CurustTypeLayout overlap_layout{CURUST_DTYPE_CUSTOM, 8u, 4u, 2u, overlap_fields};
+    CHECK(curust_validate_type_layout(&overlap_layout) == CURUST_STATUS_INVALID_ARGUMENT);
+
+    // Compare mismatch on field dtype/offset.
+    CurustFieldLayout different_fields[4] = {
+        {CURUST_DTYPE_F32, 0u, 4u, 4u},
+        {CURUST_DTYPE_I32, 4u, 4u, 4u},
+        {CURUST_DTYPE_F64, 8u, 8u, 8u},
+        {CURUST_DTYPE_I64, 16u, 8u, 8u},
+    };
+    CurustTypeLayout different_layout{CURUST_DTYPE_CUSTOM, 24u, 8u, 4u, different_fields};
+    CHECK(curust_compare_type_layouts(&particle_layout, &different_layout) ==
+          CURUST_STATUS_INVALID_ARGUMENT);
+}
+
 } // namespace
 
 int main() {
@@ -172,6 +269,7 @@ int main() {
     test_status_messages_and_abi();
     test_launch_geometry_validation();
     test_null_pointer_guards();
+    test_dtype_and_layout_validation();
 
     if (g_failures != 0) {
         std::fprintf(stderr, "curust_bridge_tests: %d failure(s)\n", g_failures);

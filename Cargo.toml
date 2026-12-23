@@ -18,6 +18,7 @@ authors = ["CuRust Contributors"]
 curust-core = { path = "crates/core" }
 curust-cpu-backend = { path = "crates/cpu-backend" }
 curust-cuda-backend = { path = "crates/cuda-backend" }
+bytemuck = { version = "1", features = ["derive"] }
 criterion = "0.8"
 
 [profile.release]
