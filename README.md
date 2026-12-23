@@ -52,6 +52,7 @@ CuRust/
 │   ├── core/                   # ComputeBackend, DType, NumericElement, DeviceCopy, TensorLayout
 │   ├── cpu-backend/            # Pure-Rust CPU implementation (f32/f64/i32/i64 & strided tensors)
 │   ├── cuda-backend/           # build.rs, ABI v2 FFI, StreamPool, DeviceBufferPool, RAII handles
+│   ├── python/                 # PyO3 + maturin Python bindings, type stubs, and pytest suite
 │   └── sdk/                    # Public Executor API and workspace test/bench/example wiring
 ├── native/
 │   ├── bridge/                 # C ABI v2 header, C++ bridge, and CTest bridge_tests.cpp
@@ -60,7 +61,7 @@ CuRust/
 │   ├── integration/            # Hybrid dispatch, lifecycle, layout, async, and stress tests
 │   └── correctness/            # CPU vs. CUDA parity, special values, and strided property tests
 ├── benches/compute_bench.rs    # Separated-phase Criterion benchmarks
-├── examples/                   # hybrid_vector_ops.rs and typed_strided_tensors.rs
+├── examples/                   # hybrid_vector_ops.rs, typed_strided_tensors.rs, python_hybrid_ops.py
 ├── scripts/                    # Build/test helper scripts (PowerShell and Bash)
 └── docs/                       # Architecture, FFI, memory model, benchmarks, and upgrade status
 ```
@@ -159,19 +160,68 @@ cargo run -p curust-sdk --example typed_strided_tensors
 - **`tensor_axpy<T: NumericElement>(alpha: T, x: &TensorView<T>, y: &mut TensorViewMut<T>)`**: N-D strided tensor AXPY (up to rank 8, no broadcasting, mutable overlap rejected).
 - **`tensor_add<T: NumericElement>(a: &TensorView<T>, b: &TensorView<T>, out: &mut TensorViewMut<T>)`**: N-D strided tensor addition (up to rank 8, no broadcasting, mutable overlap rejected).
 
+## Python Bindings (`curust`)
+
+CuRust provides optional Python bindings in `crates/python` built with PyO3 and `maturin` (not published to PyPI). Install from source with:
+
+```bash
+# CPU-only build (no CUDA toolkit required)
+CURUST_ENABLE_CUDA=OFF pip install .
+
+# Opt-in CUDA build (requires CMake >= 3.20, CUDA Toolkit / nvcc, and C++17 compiler)
+CURUST_ENABLE_CUDA=ON CURUST_REQUIRE_CUDA=1 CURUST_CUDA_ARCHITECTURES="75;80;86;89" pip install .
+```
+
+```python
+import numpy as np
+import curust
+
+exec_obj = curust.Executor("auto")  # falls back to CPU; Executor("cuda") raises if unavailable
+x = np.array([1.0, 2.0, 3.0, 4.0], dtype=np.float32)
+y = np.array([10.0, 20.0, 30.0, 40.0], dtype=np.float32)
+exec_obj.axpy(2.0, x, y)
+
+out = exec_obj.vector_add(x, y)       # returns a new contiguous curust.Tensor
+view = np.asarray(out)                # zero-copy mutable NumPy view
+```
+
+Run the Python example and test suite:
+
+```bash
+python examples/python_hybrid_ops.py
+pytest crates/python/tests -v
+```
+
+### Copy vs. View Semantics
+
+| Operation | Behavior |
+|---|---|
+| `np.asarray(tensor)` / `memoryview(tensor)` | **Zero-copy mutable view** sharing memory with `Tensor`. |
+| `np.asarray(pinned)` / `memoryview(pinned)` | **Zero-copy mutable view** when not in flight; async transfers reject buffers with active views. |
+| `Tensor.from_numpy(arr)` / `Tensor.from_buffer(obj)` | **Explicit copy** into owned contiguous host memory. |
+| `PinnedBuffer.from_buffer(obj)` | **Explicit copy** into owned page-locked host memory. |
+| `executor.axpy(alpha, x, y)` / `vector_add(a, b, out=...)` | **In-place** over PEP 3118 buffers (contiguous or strided); GIL released; overlapping inputs/outputs and aliasing mutable views are rejected. |
+| `executor.vector_add(a, b)` (no `out`) | Allocates and returns a new contiguous `Tensor`. |
+
+Errors map to subclasses of `curust.CuRustError`: `InvalidInputError`, `LengthMismatchError`, `BackendUnavailableError`, `CudaRuntimeError`, `OutOfMemoryError`, `FfiError`, and `UnsupportedError`.
+
 ## Supported Hardware / CUDA / OS Matrix
 
 | Target | Mode | Status | Notes |
 |---|---|---|---|
+| NVIDIA Tesla T4 (CUDA 13.0) | Rust CUDA tests + `memcheck` (commit `dd6a8c9`) | Tested | `CURUST_REQUIRE_CUDA=1 cargo test --workspace` exited `0` (1 test skipped: requires 2 GPUs); `compute-sanitizer --tool memcheck` leak check (`--report-api-errors no`): `0` errors, `0` leaks on `cuda-backend`, `sdk`, `cpu_gpu_parity`, and `hybrid_execution` binaries (`core`/`cpu-backend` exited `255` with no error summary; CPU-only crates) |
 | Linux x86_64 (GitHub Actions) | CPU-only (`CURUST_ENABLE_CUDA=OFF`) | Tested | `cargo fmt`, `clippy -D warnings`, `cargo test --workspace`, CMake + CTest |
+| Linux x86_64 (GitHub Actions) | Python wheel (CPU-only) | Tested | `pip install .`, `pytest crates/python/tests -v`, `examples/python_hybrid_ops.py` |
 | Linux x86_64 (GitHub Actions) | CMake ASan + UBSan | Tested | `curust_bridge_tests` under AddressSanitizer and UndefinedBehaviorSanitizer |
 | Linux x86_64 (GitHub Actions) | Miri (CPU crates) | Tested | `curust-core`, `curust-cpu-backend`, `curust-cuda-backend --lib` |
 | Linux x86_64 (GitHub Actions) | CUDA 12.4 compile-only (`SM 75;80;86;89`) | Tested (compile-only) | `nvcc` build, `ctest`, `clippy`, `cargo test --no-run`; no GPU runtime |
-| Windows x86_64 (MSVC 2022) | CPU-only (`CURUST_ENABLE_CUDA=OFF`) | Tested | `fmt`, `clippy`, `cargo test`, examples, CMake + CTest, Criterion CPU benches |
-| NVIDIA GPU runtime (Linux / Windows) | CUDA execution & parity | Untested | Requires physical NVIDIA GPU; run `CURUST_REQUIRE_CUDA=1 cargo test --workspace` |
-| Multi-stream GPU overlap | Profiling (`nsys`) | Untested | Multiple streams remove host serialization; hardware overlap unmeasured |
+| Windows x86_64 (MSVC 2022) | CPU-only (`CURUST_ENABLE_CUDA=OFF`) | Tested | `fmt`, `clippy`, `cargo test`, Rust/Python examples, CPU wheel `pip install .` + `pytest`, CMake + CTest, Criterion CPU benches |
+| CUDA Python wheel runtime | GPU execution via Python | Untested | No local GPU; verify in Colab/GPU host before claiming runtime parity |
+| `compute-sanitizer` `racecheck`/`initcheck`/`synccheck` | GPU sanitizer checks | Untested | Not yet run on GPU hardware |
+| Multi-GPU (`cross_device_buffer_mismatch_is_rejected`) | >= 2 NVIDIA GPUs | Untested | Skipped on single-GPU Tesla T4 |
+| GPU benchmarks & multi-stream overlap (`nsys`) | Profiling | Untested | Multiple streams remove host serialization; hardware overlap unmeasured |
 | macOS (CPU-only) | CPU-only | Untested | Expected to build in stub mode; not exercised in CI |
-| CUDA Toolkit < 12.4 | CUDA build | Untested | CI compiles only against `nvidia/cuda:12.4.1-devel-ubuntu22.04` |
+| CUDA Toolkit < 12.4 | CUDA build | Untested | CI compiles against `nvidia/cuda:12.4.1-devel-ubuntu22.04` |
 
 ## Backend Selection and Execution Flow
 
@@ -221,10 +271,10 @@ cargo bench -p curust-sdk
 
 ## Current Implementation Limitations
 
-- Native CUDA runtime execution, parity tests, `compute-sanitizer` checks, and multi-stream hardware overlap have **not** been verified on real NVIDIA GPU hardware (CI runs CPU-only, ASan/UBSan, Miri, and CUDA 12.4 compile-only jobs).
-- Supported compute kernel types are limited to `f32`, `f64`, `i32`, and `i64`; custom `DeviceCopy` types support allocation and copy only.
+- `CURUST_REQUIRE_CUDA=1 cargo test --workspace` and `compute-sanitizer --tool memcheck` (0 errors, 0 leaks) passed on a single Tesla T4 (CUDA 13.0, commit `dd6a8c9`), while `racecheck`, `initcheck`, `synccheck`, GPU benchmarks, multi-GPU tests, multi-stream hardware overlap, and the CUDA Python wheel runtime remain unverified.
+- Supported compute kernel types are limited to `f32`, `f64`, `i32`, and `i64`; custom `DeviceCopy` types support allocation and copy only (Rust API).
 - Elementwise tensor operations support up to rank 8 and require identical shapes (no broadcasting).
-- Python bindings (Phase 7) are gated on passing real NVIDIA GPU verification tests.
+- Packages are not published to PyPI or crates.io.
 
 ## Contributing
 

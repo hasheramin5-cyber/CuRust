@@ -6,6 +6,7 @@ CuRust is structured as a layered hybrid CPU/GPU computing framework with strict
 
 | Layer | Crate / Path | Responsibility |
 |---|---|---|
+| Python Bindings | `crates/python` (`curust-python`) | PyO3 + maturin module (`curust._curust`), PEP 3118 buffer protocol, GIL-released execution, typed exception hierarchy |
 | Rust Public API | `crates/sdk` (`curust-sdk`) | User-facing `Executor`, `ExecutorConfig`, and re-exports |
 | Rust Core | `crates/core` (`curust-core`) | `ComputeBackend` trait, `CuRustError`, `LaunchConfig`, slice/config validation |
 | CPU Backend | `crates/cpu-backend` (`curust-cpu-backend`) | Pure-Rust deterministic CPU execution and fallback |

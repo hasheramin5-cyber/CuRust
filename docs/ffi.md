@@ -29,3 +29,11 @@ The FFI boundary between `curust-cuda-backend` (`crates/cuda-backend/src/ffi.rs`
 - `curust_abi_version()` returns `CURUST_ABI_VERSION` (`2`), verified at runtime by `curust-cuda-backend::device_count()`.
 - ABI v2 was bumped from v1 to add `max_grid_dim_x` to `CurustDeviceInfo` and introduce `CurustPinnedBuffer`, `CurustStream`, `CurustEvent`, and generic typed device buffer entry points.
 - `static_assert` checks in `curust_bridge.cpp` and unit tests in `crates/cuda-backend/src/ffi.rs` verify `size`, `align`, and every field `offsetof` for `CurustStatus`, `CurustDType`, `CurustDeviceInfo` (`288` bytes, align `8`), `CurustLaunchConfig` (`8` bytes, align `4`), `CurustFieldLayout` (`16` bytes, align `4`), `CurustTypeLayout` (`24` bytes on 64-bit, align `8`), and `CurustSampleParticle` (`24` bytes, align `8`).
+
+## Python Buffer Protocol & GIL Boundary (`crates/python`)
+
+- **PEP 3118 Buffer Acquisition**: `AcquiredBuffer` calls `PyObject_GetBuffer` with `PyBUF_STRIDED | PyBUF_FORMAT` (plus `PyBUF_WRITABLE` for outputs) and always calls `PyBuffer_Release` in `Drop`.
+- **Format & Safety Checks**: Validates native endianness, exact `itemsize` (`f32`/`f64`/`i32`/`i64` only), `ndim <= MAX_TENSOR_RANK`, pointer alignment, byte strides divisible by `itemsize`, non-aliasing mutable strides (`TensorLayout::with_strides_mut`), and disjoint byte spans between outputs and inputs before constructing any Rust slice/view.
+- **Zero-Copy vs. Copy**: `Tensor` and `PinnedBuffer` export zero-copy mutable views via `__getbuffer__`/`__releasebuffer__` with heap-pinned `shape`/`strides` buffers and an `AtomicUsize` export counter. `Tensor.from_numpy`/`from_buffer` and `PinnedBuffer.from_buffer` explicitly copy into owned contiguous memory.
+- **In-Flight Safety**: `CudaStream.copy_h2d_async` and `copy_d2h_async` reject any `PinnedBuffer` with `export_count > 0`, move the Rust buffer handles out of the Python wrappers into `PendingTransfer`, and restore them only on `wait()` (or on submission error). Dropping an unwaited `PendingTransfer` synchronizes the CUDA event before freeing both buffers.
+- **GIL Release**: `Executor.axpy`, `Executor.vector_add`, `PendingTransfer.wait`, and `CudaStream.synchronize` release the GIL via `py.allow_threads(...)` while keeping all participating buffers alive and disjoint.

@@ -10,6 +10,7 @@ CuRust is organized into four Rust workspace crates and two native layers:
 - `crates/cpu-backend` (`curust-cpu-backend`): Pure-Rust CPU fallback implementation (`f32`/`f64`/`i32`/`i64` slices and strided tensors).
 - `crates/cuda-backend` (`curust-cuda-backend`): `build.rs` CMake orchestration, `#[repr(C)]` FFI bindings (ABI v2), lock-free `StreamPool` and `DeviceBufferPool` (`pool.rs`), and safe RAII wrappers (`CudaContext`, `CudaDeviceBuffer`, `DeviceBuffer<T>`, `PinnedBuffer<T>`, `PendingTransfer<T>`, `EventGuardedBuffer<T>`, `CudaStream`, `CudaEvent`, `CudaBackend`).
 - `crates/sdk` (`curust-sdk`): Public `Executor` API and workspace integration/parity/benchmark/example wiring.
+- `crates/python` (`curust-python`): PyO3 + maturin Python bindings (`curust._curust`), PEP 3118 buffer protocol, GIL-released execution, type stubs, and `pytest` suite (`crates/python/tests/`).
 - `native/bridge`: C ABI header (`curust_ffi.h`, v2), C++ CUDA resource-management bridge (`curust_bridge.cpp`), and dependency-free CTest suite (`native/bridge/tests/bridge_tests.cpp`).
 - `native/cuda`: CUDA kernel headers and explicitly instantiated templated `vector_ops.cu` (`float`, `double`, `int32_t`, `int64_t`, contiguous and strided).
 
@@ -51,6 +52,7 @@ GitHub Actions (`.github/workflows/ci.yml`) also runs:
 
 - `cmake-asan-ubsan`: `curust_bridge_tests` compiled with AddressSanitizer and UndefinedBehaviorSanitizer.
 - `miri-check`: `cargo miri test -p curust-core -p curust-cpu-backend -p curust-cuda-backend --lib` (CPU-only mode).
+- `python-wheel-cpu`: builds `pip install .` from source in CPU-only mode, runs `pytest crates/python/tests -v`, and runs `examples/python_hybrid_ops.py`.
 - `cuda-compile-only`: native CUDA 12.4 compilation, `ctest`, `cargo clippy --workspace --all-targets -- -D warnings`, and `cargo test --workspace --no-run` (no GPU runtime).
 
 ## Native CUDA Change Requirements
