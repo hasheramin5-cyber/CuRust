@@ -15,6 +15,14 @@
 *.exp
 *.pdb
 
+# Python
+__pycache__/
+*.pyc
+*.pyo
+.pytest_cache/
+*.egg-info/
+dist/
+
 # IDE / OS
 .vscode/
 .idea/
