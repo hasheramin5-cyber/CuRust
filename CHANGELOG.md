@@ -4,6 +4,22 @@ All notable changes to CuRust are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.5.0] - 2026-12-23 (Prerelease — GPU runtime unverified)
+
+### Added
+- Standalone `curust_device_buffer_alloc`, `curust_stream_clear_error`, and stream-scoped copy/kernel C ABI entry points (`curust_stream_copy_{from,to}_host_bytes`, `curust_stream_launch_{axpy,vector_add}_typed` with explicit `len_elements` for pooled oversized buffers, and `curust_stream_launch_tensor_{axpy,add}`). Per-stream errors are cleared on every call; normal paths never invoke `cudaDeviceSynchronize()`.
+- Lock-free generic `ResourcePool` and `BucketedBufferPool` (`crates/cuda-backend/src/pool.rs`), with poisoned stream replacement outside the pool mutex, deadlock-free waiter wakeup on replacement failure, and bounded bucketed buffer reuse.
+- `StreamPool`, `StreamLease` (automatic poisoning on `CudaRuntime` errors, `handoff`/`receive`), `EventGuardedBuffer<T>`, `DeviceBufferPool`, and `PooledDeviceBuffer<T>`.
+- Multi-threaded pool concurrency tests, stream-scoped CTest checks, and GPU-gated concurrent/handoff integration test.
+
+### Changed
+- `CudaBackend` now executes `axpy`, `vector_add`, `axpy_typed`, `vector_add_typed`, `tensor_axpy`, and `tensor_add` via `stream_pool` and `buffer_pool` instead of a global `Mutex<CudaContext>`. `with_context` remains available for legacy single-context phase benchmarks.
+- Updated `docs/architecture.md`, `docs/ffi.md`, and `docs/performance.md` (explicitly noting that multiple streams do not guarantee hardware overlap until measured with a profiler).
+
+### Verification Status
+- Verified in CPU-only mode (`CURUST_ENABLE_CUDA=OFF`): `cargo fmt`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace -- --nocapture` (including 6/6 multi-threaded `pool::tests` and 9/9 `compile_fail` doctests), CMake CPU-stub build, and CTest `curust_bridge_tests`.
+- **GPU runtime unverified**: no NVIDIA GPU or CUDA Toolkit is present locally or in CI; hardware stream overlap has not been measured.
+
 ## [0.4.0] - 2026-12-23 (Prerelease — GPU runtime unverified)
 
 ### Added
