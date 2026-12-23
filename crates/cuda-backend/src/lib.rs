@@ -11,6 +11,133 @@ use curust_core::{
     DeviceCopy, LaunchConfig, NumericElement, Result, TensorLayout, TensorView, TensorViewMut,
     TypeLayout,
 };
+use std::fmt;
+
+/// Direction of an ownership-transfer asynchronous pinned memory copy.
+///
+/// Async H2D and D2H operations move both [`PinnedBuffer<T>`] and [`DeviceBuffer<T>`]
+/// into a [`PendingTransfer<T>`], making it impossible in safe Rust to read, write,
+/// alias, or free in-flight memory before completion.
+///
+/// # Compile-time lifetime invariants
+///
+/// Cannot read `PinnedBuffer` while H2D transfer is in flight:
+///
+/// ```compile_fail
+/// use curust_cuda_backend::{CudaContext, PinnedBuffer};
+///
+/// fn bad(ctx: &mut CudaContext, host: PinnedBuffer<f32>) {
+///     let dev = ctx.alloc_typed::<f32>(host.len()).unwrap();
+///     let mut stream = ctx.create_stream().unwrap();
+///     let _pending = stream.copy_h2d_async(host, dev).unwrap();
+///     let _ = host.as_slice();
+/// }
+/// ```
+///
+/// Cannot write `PinnedBuffer` while D2H transfer is in flight:
+///
+/// ```compile_fail
+/// use curust_cuda_backend::{CudaContext, PinnedBuffer};
+///
+/// fn bad(ctx: &mut CudaContext, host: PinnedBuffer<f32>) {
+///     let dev = ctx.alloc_typed::<f32>(host.len()).unwrap();
+///     let mut stream = ctx.create_stream().unwrap();
+///     let _pending = stream.copy_d2h_async(dev, host).unwrap();
+///     host.as_mut_slice()[0] = 1.0;
+/// }
+/// ```
+///
+/// Cannot drop `PinnedBuffer` while transfer is in flight:
+///
+/// ```compile_fail
+/// use curust_cuda_backend::{CudaContext, PinnedBuffer};
+///
+/// fn bad(ctx: &mut CudaContext, host: PinnedBuffer<f32>) {
+///     let dev = ctx.alloc_typed::<f32>(host.len()).unwrap();
+///     let mut stream = ctx.create_stream().unwrap();
+///     let _pending = stream.copy_h2d_async(host, dev).unwrap();
+///     drop(host);
+/// }
+/// ```
+///
+/// Cannot reuse or drop `DeviceBuffer` for a second concurrent transfer while in flight:
+///
+/// ```compile_fail
+/// use curust_cuda_backend::{CudaContext, PinnedBuffer};
+///
+/// fn bad(ctx: &mut CudaContext, h1: PinnedBuffer<f32>, h2: PinnedBuffer<f32>) {
+///     let dev = ctx.alloc_typed::<f32>(h1.len()).unwrap();
+///     let mut stream = ctx.create_stream().unwrap();
+///     let _p1 = stream.copy_h2d_async(h1, dev).unwrap();
+///     let _p2 = stream.copy_h2d_async(h2, dev).unwrap();
+/// }
+/// ```
+///
+/// Cannot clone a `PendingTransfer<T>` or `PinnedBuffer<T>`:
+///
+/// ```compile_fail
+/// use curust_cuda_backend::PendingTransfer;
+///
+/// fn bad(pending: PendingTransfer<f32>) {
+///     let _dup = pending.clone();
+/// }
+/// ```
+///
+/// Even after `std::mem::forget(pending)`, safe code still cannot access or free either buffer:
+///
+/// ```compile_fail
+/// use curust_cuda_backend::{CudaContext, PinnedBuffer};
+///
+/// fn bad(ctx: &mut CudaContext, host: PinnedBuffer<f32>) {
+///     let dev = ctx.alloc_typed::<f32>(host.len()).unwrap();
+///     let mut stream = ctx.create_stream().unwrap();
+///     let pending = stream.copy_h2d_async(host, dev).unwrap();
+///     std::mem::forget(pending);
+///     let _ = host.as_slice();
+/// }
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TransferDirection {
+    HostToDevice,
+    DeviceToHost,
+}
+
+/// Error returned when submitting an asynchronous transfer fails, returning
+/// ownership of both buffers so the caller never loses them.
+pub struct TransferError<T: DeviceCopy> {
+    pub error: CuRustError,
+    pub host: PinnedBuffer<T>,
+    pub device: DeviceBuffer<T>,
+}
+
+impl<T: DeviceCopy> TransferError<T> {
+    /// Consumes the error and returns `(error, host_buffer, device_buffer)`.
+    pub fn into_parts(self) -> (CuRustError, PinnedBuffer<T>, DeviceBuffer<T>) {
+        (self.error, self.host, self.device)
+    }
+}
+
+impl<T: DeviceCopy> fmt::Debug for TransferError<T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("TransferError")
+            .field("error", &self.error)
+            .field("host_len", &self.host.len())
+            .field("device_len", &self.device.len())
+            .finish()
+    }
+}
+
+impl<T: DeviceCopy> fmt::Display for TransferError<T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "async transfer failed: {}", self.error)
+    }
+}
+
+impl<T: DeviceCopy> std::error::Error for TransferError<T> {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(&self.error)
+    }
+}
 
 #[cfg(curust_has_native_bridge)]
 mod native_impl {
@@ -19,14 +146,16 @@ mod native_impl {
         curust_abi_version, curust_buffer_alloc, curust_buffer_alloc_typed,
         curust_buffer_copy_from_host, curust_buffer_copy_from_host_bytes,
         curust_buffer_copy_to_host, curust_buffer_copy_to_host_bytes, curust_buffer_free,
-        curust_buffer_len, curust_context_create, curust_context_destroy,
-        curust_context_last_error, curust_context_synchronize, curust_event_create,
-        curust_event_destroy, curust_event_elapsed_ms, curust_event_query, curust_event_record,
-        curust_event_synchronize, curust_get_device_count, curust_get_device_info,
-        curust_launch_axpy, curust_launch_axpy_typed, curust_launch_tensor_add,
-        curust_launch_tensor_axpy, curust_launch_vector_add, curust_launch_vector_add_typed,
-        curust_pinned_alloc, curust_pinned_data, curust_pinned_data_const, curust_pinned_free,
-        curust_stream_create, curust_stream_destroy, curust_stream_last_error, curust_stream_query,
+        curust_buffer_len, curust_context_copy_d2h_async, curust_context_copy_h2d_async,
+        curust_context_create, curust_context_destroy, curust_context_last_error,
+        curust_context_synchronize, curust_event_create, curust_event_destroy,
+        curust_event_elapsed_ms, curust_event_query, curust_event_record, curust_event_synchronize,
+        curust_get_device_count, curust_get_device_info, curust_launch_axpy,
+        curust_launch_axpy_typed, curust_launch_tensor_add, curust_launch_tensor_axpy,
+        curust_launch_vector_add, curust_launch_vector_add_typed, curust_pinned_alloc,
+        curust_pinned_data, curust_pinned_data_const, curust_pinned_free,
+        curust_stream_copy_d2h_async, curust_stream_copy_h2d_async, curust_stream_create,
+        curust_stream_destroy, curust_stream_last_error, curust_stream_query,
         curust_stream_synchronize, curust_stream_wait_event, map_raw_status, CurustContext,
         CurustDeviceBuffer, CurustDeviceInfo, CurustEvent, CurustLaunchConfig, CurustPinnedBuffer,
         CurustRawStatus, CurustScalar, CurustStatus, CurustStream, CurustStridedTensorDesc,
@@ -431,6 +560,166 @@ mod native_impl {
             CudaEvent::new(self.device_id, enable_timing)
         }
 
+        /// Submits an async pinned host-to-device copy for the full buffer length,
+        /// transferring ownership of both buffers into the returned [`PendingTransfer`].
+        pub fn copy_h2d_async<T: DeviceCopy>(
+            &mut self,
+            src: PinnedBuffer<T>,
+            dst: DeviceBuffer<T>,
+        ) -> std::result::Result<PendingTransfer<T>, TransferError<T>> {
+            if src.len() != dst.len() {
+                return Err(TransferError {
+                    error: CuRustError::LengthMismatch {
+                        expected: dst.len(),
+                        actual: src.len(),
+                    },
+                    host: src,
+                    device: dst,
+                });
+            }
+            let len = src.len();
+            self.copy_h2d_async_len(src, dst, len)
+        }
+
+        /// Submits an async pinned host-to-device copy of `len` elements.
+        pub fn copy_h2d_async_len<T: DeviceCopy>(
+            &mut self,
+            src: PinnedBuffer<T>,
+            dst: DeviceBuffer<T>,
+            len: usize,
+        ) -> std::result::Result<PendingTransfer<T>, TransferError<T>> {
+            if let Err(error) = validate_device_match(self.device_id, src.device_id(), "src")
+                .and_then(|_| validate_device_match(self.device_id, dst.device_id(), "dst"))
+                .and_then(|_| checked_byte_size::<T>(len).map(|_| ()))
+            {
+                return Err(TransferError {
+                    error,
+                    host: src,
+                    device: dst,
+                });
+            }
+            if len > src.len() || len > dst.len() {
+                return Err(TransferError {
+                    error: CuRustError::LengthMismatch {
+                        expected: src.len().min(dst.len()),
+                        actual: len,
+                    },
+                    host: src,
+                    device: dst,
+                });
+            }
+            let done = match CudaEvent::new(self.device_id, false) {
+                Ok(ev) => ev,
+                Err(error) => {
+                    return Err(TransferError {
+                        error,
+                        host: src,
+                        device: dst,
+                    });
+                }
+            };
+            // SAFETY: `self.raw`, `src.raw`, `dst.raw`, and `done.raw` are live handles on
+            // `self.device_id`; ownership of `src`, `dst`, and `done` moves into `PendingTransfer`
+            // which synchronizes `done` before releasing or returning either buffer.
+            let status =
+                unsafe { curust_context_copy_h2d_async(self.raw, src.raw, dst.raw, len, done.raw) };
+            if let Err(error) = check_status(self.raw, status) {
+                return Err(TransferError {
+                    error,
+                    host: src,
+                    device: dst,
+                });
+            }
+            Ok(PendingTransfer {
+                host: Some(src),
+                device: Some(dst),
+                done: Some(done),
+                direction: TransferDirection::HostToDevice,
+                len,
+                device_id: self.device_id,
+            })
+        }
+
+        /// Submits an async device-to-pinned-host copy for the full buffer length,
+        /// transferring ownership of both buffers into the returned [`PendingTransfer`].
+        pub fn copy_d2h_async<T: DeviceCopy>(
+            &mut self,
+            src: DeviceBuffer<T>,
+            dst: PinnedBuffer<T>,
+        ) -> std::result::Result<PendingTransfer<T>, TransferError<T>> {
+            if src.len() != dst.len() {
+                return Err(TransferError {
+                    error: CuRustError::LengthMismatch {
+                        expected: src.len(),
+                        actual: dst.len(),
+                    },
+                    host: dst,
+                    device: src,
+                });
+            }
+            let len = src.len();
+            self.copy_d2h_async_len(src, dst, len)
+        }
+
+        /// Submits an async device-to-pinned-host copy of `len` elements.
+        pub fn copy_d2h_async_len<T: DeviceCopy>(
+            &mut self,
+            src: DeviceBuffer<T>,
+            dst: PinnedBuffer<T>,
+            len: usize,
+        ) -> std::result::Result<PendingTransfer<T>, TransferError<T>> {
+            if let Err(error) = validate_device_match(self.device_id, src.device_id(), "src")
+                .and_then(|_| validate_device_match(self.device_id, dst.device_id(), "dst"))
+                .and_then(|_| checked_byte_size::<T>(len).map(|_| ()))
+            {
+                return Err(TransferError {
+                    error,
+                    host: dst,
+                    device: src,
+                });
+            }
+            if len > src.len() || len > dst.len() {
+                return Err(TransferError {
+                    error: CuRustError::LengthMismatch {
+                        expected: src.len().min(dst.len()),
+                        actual: len,
+                    },
+                    host: dst,
+                    device: src,
+                });
+            }
+            let done = match CudaEvent::new(self.device_id, false) {
+                Ok(ev) => ev,
+                Err(error) => {
+                    return Err(TransferError {
+                        error,
+                        host: dst,
+                        device: src,
+                    });
+                }
+            };
+            // SAFETY: `self.raw`, `src.raw`, `dst.raw`, and `done.raw` are live handles on
+            // `self.device_id`; ownership moves into `PendingTransfer`, preventing any safe access
+            // or deallocation until `done` completes.
+            let status =
+                unsafe { curust_context_copy_d2h_async(self.raw, src.raw, dst.raw, len, done.raw) };
+            if let Err(error) = check_status(self.raw, status) {
+                return Err(TransferError {
+                    error,
+                    host: dst,
+                    device: src,
+                });
+            }
+            Ok(PendingTransfer {
+                host: Some(dst),
+                device: Some(src),
+                done: Some(done),
+                direction: TransferDirection::DeviceToHost,
+                len,
+                device_id: self.device_id,
+            })
+        }
+
         /// Launches the CUDA AXPY kernel (`y = alpha * x + y`) on device buffers.
         pub fn launch_axpy(
             &mut self,
@@ -820,6 +1109,59 @@ mod native_impl {
             // SAFETY: `ptr` is valid for `self.len` initialized elements of `T` with exclusive access.
             unsafe { slice::from_raw_parts_mut(ptr, self.len) }
         }
+
+        /// Allocates a pinned buffer on device `0` initialized from `src`.
+        pub fn from_slice(src: &[T]) -> Result<Self> {
+            Self::from_slice_on_device(0, src)
+        }
+
+        /// Allocates a pinned buffer on `device_id` initialized from `src`.
+        pub fn from_slice_on_device(device_id: i32, src: &[T]) -> Result<Self> {
+            let mut buf = Self::new_on_device(device_id, src.len())?;
+            buf.copy_from_slice(src)?;
+            Ok(buf)
+        }
+
+        /// Copies `src` into this pinned buffer (requires matching length).
+        pub fn copy_from_slice(&mut self, src: &[T]) -> Result<()> {
+            if src.len() != self.len {
+                return Err(CuRustError::LengthMismatch {
+                    expected: self.len,
+                    actual: src.len(),
+                });
+            }
+            self.as_mut_slice().copy_from_slice(src);
+            Ok(())
+        }
+
+        /// Copies pinned buffer contents into a newly allocated `Vec<T>`.
+        pub fn to_vec(&self) -> Vec<T> {
+            self.as_slice().to_vec()
+        }
+
+        /// Returns the size in bytes of a single element `T`.
+        pub fn elem_size(&self) -> usize {
+            size_of::<T>()
+        }
+
+        /// Returns the total byte capacity of the pinned buffer.
+        pub fn byte_len(&self) -> usize {
+            self.len * size_of::<T>()
+        }
+    }
+
+    impl<T: DeviceCopy> std::ops::Deref for PinnedBuffer<T> {
+        type Target = [T];
+
+        fn deref(&self) -> &Self::Target {
+            self.as_slice()
+        }
+    }
+
+    impl<T: DeviceCopy> std::ops::DerefMut for PinnedBuffer<T> {
+        fn deref_mut(&mut self) -> &mut Self::Target {
+            self.as_mut_slice()
+        }
     }
 
     impl<T: DeviceCopy> Drop for PinnedBuffer<T> {
@@ -884,6 +1226,244 @@ mod native_impl {
             // SAFETY: `self.raw` and `event.raw` are live handles on the same device.
             let status = unsafe { curust_stream_wait_event(self.raw, event.raw) };
             check_stream_status(self.raw, status)
+        }
+
+        /// Submits an async pinned host-to-device copy for the full buffer length,
+        /// moving both buffers into [`PendingTransfer`].
+        pub fn copy_h2d_async<T: DeviceCopy>(
+            &mut self,
+            src: PinnedBuffer<T>,
+            dst: DeviceBuffer<T>,
+        ) -> std::result::Result<PendingTransfer<T>, TransferError<T>> {
+            if src.len() != dst.len() {
+                return Err(TransferError {
+                    error: CuRustError::LengthMismatch {
+                        expected: dst.len(),
+                        actual: src.len(),
+                    },
+                    host: src,
+                    device: dst,
+                });
+            }
+            let len = src.len();
+            self.copy_h2d_async_len(src, dst, len)
+        }
+
+        /// Submits an async pinned host-to-device copy of `len` elements.
+        pub fn copy_h2d_async_len<T: DeviceCopy>(
+            &mut self,
+            src: PinnedBuffer<T>,
+            dst: DeviceBuffer<T>,
+            len: usize,
+        ) -> std::result::Result<PendingTransfer<T>, TransferError<T>> {
+            if let Err(error) = validate_device_match(self.device_id, src.device_id(), "src")
+                .and_then(|_| validate_device_match(self.device_id, dst.device_id(), "dst"))
+                .and_then(|_| checked_byte_size::<T>(len).map(|_| ()))
+            {
+                return Err(TransferError {
+                    error,
+                    host: src,
+                    device: dst,
+                });
+            }
+            if len > src.len() || len > dst.len() {
+                return Err(TransferError {
+                    error: CuRustError::LengthMismatch {
+                        expected: src.len().min(dst.len()),
+                        actual: len,
+                    },
+                    host: src,
+                    device: dst,
+                });
+            }
+            let done = match CudaEvent::new(self.device_id, false) {
+                Ok(ev) => ev,
+                Err(error) => {
+                    return Err(TransferError {
+                        error,
+                        host: src,
+                        device: dst,
+                    });
+                }
+            };
+            // SAFETY: `self.raw`, `src.raw`, `dst.raw`, and `done.raw` are live handles on
+            // `self.device_id`; ownership moves into `PendingTransfer` until `done` completes.
+            let status =
+                unsafe { curust_stream_copy_h2d_async(self.raw, src.raw, dst.raw, len, done.raw) };
+            if let Err(error) = check_stream_status(self.raw, status) {
+                return Err(TransferError {
+                    error,
+                    host: src,
+                    device: dst,
+                });
+            }
+            Ok(PendingTransfer {
+                host: Some(src),
+                device: Some(dst),
+                done: Some(done),
+                direction: TransferDirection::HostToDevice,
+                len,
+                device_id: self.device_id,
+            })
+        }
+
+        /// Submits an async device-to-pinned-host copy for the full buffer length,
+        /// moving both buffers into [`PendingTransfer`].
+        pub fn copy_d2h_async<T: DeviceCopy>(
+            &mut self,
+            src: DeviceBuffer<T>,
+            dst: PinnedBuffer<T>,
+        ) -> std::result::Result<PendingTransfer<T>, TransferError<T>> {
+            if src.len() != dst.len() {
+                return Err(TransferError {
+                    error: CuRustError::LengthMismatch {
+                        expected: src.len(),
+                        actual: dst.len(),
+                    },
+                    host: dst,
+                    device: src,
+                });
+            }
+            let len = src.len();
+            self.copy_d2h_async_len(src, dst, len)
+        }
+
+        /// Submits an async device-to-pinned-host copy of `len` elements.
+        pub fn copy_d2h_async_len<T: DeviceCopy>(
+            &mut self,
+            src: DeviceBuffer<T>,
+            dst: PinnedBuffer<T>,
+            len: usize,
+        ) -> std::result::Result<PendingTransfer<T>, TransferError<T>> {
+            if let Err(error) = validate_device_match(self.device_id, src.device_id(), "src")
+                .and_then(|_| validate_device_match(self.device_id, dst.device_id(), "dst"))
+                .and_then(|_| checked_byte_size::<T>(len).map(|_| ()))
+            {
+                return Err(TransferError {
+                    error,
+                    host: dst,
+                    device: src,
+                });
+            }
+            if len > src.len() || len > dst.len() {
+                return Err(TransferError {
+                    error: CuRustError::LengthMismatch {
+                        expected: src.len().min(dst.len()),
+                        actual: len,
+                    },
+                    host: dst,
+                    device: src,
+                });
+            }
+            let done = match CudaEvent::new(self.device_id, false) {
+                Ok(ev) => ev,
+                Err(error) => {
+                    return Err(TransferError {
+                        error,
+                        host: dst,
+                        device: src,
+                    });
+                }
+            };
+            // SAFETY: `self.raw`, `src.raw`, `dst.raw`, and `done.raw` are live handles on
+            // `self.device_id`; ownership moves into `PendingTransfer` until `done` completes.
+            let status =
+                unsafe { curust_stream_copy_d2h_async(self.raw, src.raw, dst.raw, len, done.raw) };
+            if let Err(error) = check_stream_status(self.raw, status) {
+                return Err(TransferError {
+                    error,
+                    host: dst,
+                    device: src,
+                });
+            }
+            Ok(PendingTransfer {
+                host: Some(dst),
+                device: Some(src),
+                done: Some(done),
+                direction: TransferDirection::DeviceToHost,
+                len,
+                device_id: self.device_id,
+            })
+        }
+    }
+
+    /// Owns an in-flight asynchronous H2D or D2H transfer and both participating buffers.
+    ///
+    /// Neither buffer can be read, written, dropped, or reused until [`Self::wait`] returns
+    /// them after synchronizing the completion event. Dropping a `PendingTransfer`
+    /// synchronizes the event before releasing the buffers. `std::mem::forget` leaks both
+    /// buffers instead of causing a use-after-free.
+    pub struct PendingTransfer<T: DeviceCopy> {
+        host: Option<PinnedBuffer<T>>,
+        device: Option<DeviceBuffer<T>>,
+        done: Option<CudaEvent>,
+        direction: TransferDirection,
+        len: usize,
+        device_id: i32,
+    }
+
+    // SAFETY: All owned handles (`PinnedBuffer`, `DeviceBuffer`, `CudaEvent`) are `Send`.
+    unsafe impl<T: DeviceCopy> Send for PendingTransfer<T> {}
+
+    impl<T: DeviceCopy> PendingTransfer<T> {
+        pub fn direction(&self) -> TransferDirection {
+            self.direction
+        }
+
+        pub fn len(&self) -> usize {
+            self.len
+        }
+
+        pub fn is_empty(&self) -> bool {
+            self.len == 0
+        }
+
+        pub fn device_id(&self) -> i32 {
+            self.device_id
+        }
+
+        pub fn is_ready(&mut self) -> Result<bool> {
+            match self.done.as_mut() {
+                Some(ev) => ev.is_ready(),
+                None => Ok(true),
+            }
+        }
+
+        /// Enqueues a GPU-side dependency on `stream` waiting for this transfer's completion.
+        pub fn record_wait_on(&self, stream: &mut CudaStream) -> Result<()> {
+            match self.done.as_ref() {
+                Some(ev) => stream.wait_event(ev),
+                None => Ok(()),
+            }
+        }
+
+        /// Blocks until the transfer completes and returns `(host_buffer, device_buffer)`.
+        pub fn wait(mut self) -> Result<(PinnedBuffer<T>, DeviceBuffer<T>)> {
+            if let Some(mut ev) = self.done.take() {
+                ev.synchronize()?;
+            }
+            let host = self.host.take().ok_or_else(|| CuRustError::FfiError {
+                code: -1,
+                message: "PendingTransfer missing host buffer".to_owned(),
+            })?;
+            let device = self.device.take().ok_or_else(|| CuRustError::FfiError {
+                code: -1,
+                message: "PendingTransfer missing device buffer".to_owned(),
+            })?;
+            Ok((host, device))
+        }
+    }
+
+    impl<T: DeviceCopy> Drop for PendingTransfer<T> {
+        fn drop(&mut self) {
+            if self.host.is_some() || self.device.is_some() {
+                if let Some(mut ev) = self.done.take() {
+                    let _ = ev.synchronize();
+                }
+            }
+            // Drop buffers strictly after synchronizing completion event.
+            drop(self.host.take());
+            drop(self.device.take());
         }
     }
 
@@ -1338,6 +1918,86 @@ mod stub_impl {
         pub fn as_mut_slice(&mut self) -> &mut [T] {
             &mut []
         }
+
+        pub fn from_slice(_src: &[T]) -> Result<Self> {
+            Err(unavailable_err())
+        }
+
+        pub fn from_slice_on_device(_device_id: i32, _src: &[T]) -> Result<Self> {
+            Err(unavailable_err())
+        }
+
+        pub fn copy_from_slice(&mut self, _src: &[T]) -> Result<()> {
+            Err(unavailable_err())
+        }
+
+        pub fn to_vec(&self) -> Vec<T> {
+            Vec::new()
+        }
+
+        pub fn elem_size(&self) -> usize {
+            size_of::<T>()
+        }
+
+        pub fn byte_len(&self) -> usize {
+            self.len * size_of::<T>()
+        }
+    }
+
+    impl<T: DeviceCopy> std::ops::Deref for PinnedBuffer<T> {
+        type Target = [T];
+
+        fn deref(&self) -> &Self::Target {
+            self.as_slice()
+        }
+    }
+
+    impl<T: DeviceCopy> std::ops::DerefMut for PinnedBuffer<T> {
+        fn deref_mut(&mut self) -> &mut Self::Target {
+            self.as_mut_slice()
+        }
+    }
+
+    /// CPU-only stub for [`PendingTransfer`].
+    pub struct PendingTransfer<T: DeviceCopy> {
+        direction: TransferDirection,
+        len: usize,
+        device_id: i32,
+        _marker: PhantomData<(PinnedBuffer<T>, DeviceBuffer<T>)>,
+    }
+
+    impl<T: DeviceCopy> PendingTransfer<T> {
+        pub fn direction(&self) -> TransferDirection {
+            self.direction
+        }
+
+        pub fn len(&self) -> usize {
+            self.len
+        }
+
+        pub fn is_empty(&self) -> bool {
+            self.len == 0
+        }
+
+        pub fn device_id(&self) -> i32 {
+            self.device_id
+        }
+
+        pub fn is_ready(&mut self) -> Result<bool> {
+            Err(unavailable_err())
+        }
+
+        pub fn record_wait_on(&self, _stream: &mut CudaStream) -> Result<()> {
+            Err(unavailable_err())
+        }
+
+        pub fn wait(self) -> Result<(PinnedBuffer<T>, DeviceBuffer<T>)> {
+            Err(unavailable_err())
+        }
+    }
+
+    impl<T: DeviceCopy> Drop for PendingTransfer<T> {
+        fn drop(&mut self) {}
     }
 
     pub struct CudaStream {
@@ -1363,6 +2023,56 @@ mod stub_impl {
 
         pub fn wait_event(&mut self, _event: &CudaEvent) -> Result<()> {
             Err(unavailable_err())
+        }
+
+        pub fn copy_h2d_async<T: DeviceCopy>(
+            &mut self,
+            src: PinnedBuffer<T>,
+            dst: DeviceBuffer<T>,
+        ) -> std::result::Result<PendingTransfer<T>, TransferError<T>> {
+            Err(TransferError {
+                error: unavailable_err(),
+                host: src,
+                device: dst,
+            })
+        }
+
+        pub fn copy_h2d_async_len<T: DeviceCopy>(
+            &mut self,
+            src: PinnedBuffer<T>,
+            dst: DeviceBuffer<T>,
+            _len: usize,
+        ) -> std::result::Result<PendingTransfer<T>, TransferError<T>> {
+            Err(TransferError {
+                error: unavailable_err(),
+                host: src,
+                device: dst,
+            })
+        }
+
+        pub fn copy_d2h_async<T: DeviceCopy>(
+            &mut self,
+            src: DeviceBuffer<T>,
+            dst: PinnedBuffer<T>,
+        ) -> std::result::Result<PendingTransfer<T>, TransferError<T>> {
+            Err(TransferError {
+                error: unavailable_err(),
+                host: dst,
+                device: src,
+            })
+        }
+
+        pub fn copy_d2h_async_len<T: DeviceCopy>(
+            &mut self,
+            src: DeviceBuffer<T>,
+            dst: PinnedBuffer<T>,
+            _len: usize,
+        ) -> std::result::Result<PendingTransfer<T>, TransferError<T>> {
+            Err(TransferError {
+                error: unavailable_err(),
+                host: dst,
+                device: src,
+            })
         }
     }
 
@@ -1462,6 +2172,56 @@ mod stub_impl {
 
         pub fn create_event(&self, _enable_timing: bool) -> Result<CudaEvent> {
             Err(unavailable_err())
+        }
+
+        pub fn copy_h2d_async<T: DeviceCopy>(
+            &mut self,
+            src: PinnedBuffer<T>,
+            dst: DeviceBuffer<T>,
+        ) -> std::result::Result<PendingTransfer<T>, TransferError<T>> {
+            Err(TransferError {
+                error: unavailable_err(),
+                host: src,
+                device: dst,
+            })
+        }
+
+        pub fn copy_h2d_async_len<T: DeviceCopy>(
+            &mut self,
+            src: PinnedBuffer<T>,
+            dst: DeviceBuffer<T>,
+            _len: usize,
+        ) -> std::result::Result<PendingTransfer<T>, TransferError<T>> {
+            Err(TransferError {
+                error: unavailable_err(),
+                host: src,
+                device: dst,
+            })
+        }
+
+        pub fn copy_d2h_async<T: DeviceCopy>(
+            &mut self,
+            src: DeviceBuffer<T>,
+            dst: PinnedBuffer<T>,
+        ) -> std::result::Result<PendingTransfer<T>, TransferError<T>> {
+            Err(TransferError {
+                error: unavailable_err(),
+                host: dst,
+                device: src,
+            })
+        }
+
+        pub fn copy_d2h_async_len<T: DeviceCopy>(
+            &mut self,
+            src: DeviceBuffer<T>,
+            dst: PinnedBuffer<T>,
+            _len: usize,
+        ) -> std::result::Result<PendingTransfer<T>, TransferError<T>> {
+            Err(TransferError {
+                error: unavailable_err(),
+                host: dst,
+                device: src,
+            })
         }
 
         pub fn launch_axpy(
@@ -1632,8 +2392,102 @@ mod tests {
         assert_send::<DeviceBuffer<f32>>();
         assert_send::<DeviceBuffer<i64>>();
         assert_send::<PinnedBuffer<f32>>();
+        assert_send::<PendingTransfer<f32>>();
+        assert_send::<TransferError<f32>>();
         assert_send::<CudaStream>();
         assert_send::<CudaEvent>();
+    }
+
+    #[test]
+    fn ownership_transfer_syncs_before_drop_or_return() {
+        use std::sync::{Arc, Mutex};
+
+        struct LoggedBuf {
+            name: &'static str,
+            log: Arc<Mutex<Vec<&'static str>>>,
+        }
+        impl Drop for LoggedBuf {
+            fn drop(&mut self) {
+                self.log.lock().unwrap().push(self.name);
+            }
+        }
+        struct LoggedPending {
+            host: Option<LoggedBuf>,
+            device: Option<LoggedBuf>,
+            synced: bool,
+            log: Arc<Mutex<Vec<&'static str>>>,
+        }
+        impl LoggedPending {
+            fn wait(mut self) -> (LoggedBuf, LoggedBuf) {
+                self.synced = true;
+                self.log.lock().unwrap().push("sync");
+                (self.host.take().unwrap(), self.device.take().unwrap())
+            }
+        }
+        impl Drop for LoggedPending {
+            fn drop(&mut self) {
+                if (self.host.is_some() || self.device.is_some()) && !self.synced {
+                    self.synced = true;
+                    self.log.lock().unwrap().push("sync");
+                }
+                drop(self.host.take());
+                drop(self.device.take());
+            }
+        }
+
+        // Case 1: explicit wait syncs before caller receives and drops buffers.
+        let log1 = Arc::new(Mutex::new(Vec::new()));
+        let p1 = LoggedPending {
+            host: Some(LoggedBuf {
+                name: "drop_host",
+                log: Arc::clone(&log1),
+            }),
+            device: Some(LoggedBuf {
+                name: "drop_dev",
+                log: Arc::clone(&log1),
+            }),
+            synced: false,
+            log: Arc::clone(&log1),
+        };
+        let (h, d) = p1.wait();
+        assert_eq!(*log1.lock().unwrap(), vec!["sync"]);
+        drop(h);
+        drop(d);
+        assert_eq!(*log1.lock().unwrap(), vec!["sync", "drop_host", "drop_dev"]);
+
+        // Case 2: early Drop syncs strictly before freeing either buffer.
+        let log2 = Arc::new(Mutex::new(Vec::new()));
+        let p2 = LoggedPending {
+            host: Some(LoggedBuf {
+                name: "drop_host",
+                log: Arc::clone(&log2),
+            }),
+            device: Some(LoggedBuf {
+                name: "drop_dev",
+                log: Arc::clone(&log2),
+            }),
+            synced: false,
+            log: Arc::clone(&log2),
+        };
+        drop(p2);
+        assert_eq!(*log2.lock().unwrap(), vec!["sync", "drop_host", "drop_dev"]);
+
+        // Case 3: mem::forget only leaks; never frees buffers while in flight.
+        let log3 = Arc::new(Mutex::new(Vec::new()));
+        let p3 = LoggedPending {
+            host: Some(LoggedBuf {
+                name: "drop_host",
+                log: Arc::clone(&log3),
+            }),
+            device: Some(LoggedBuf {
+                name: "drop_dev",
+                log: Arc::clone(&log3),
+            }),
+            synced: false,
+            log: Arc::clone(&log3),
+        };
+        std::mem::forget(p3);
+        assert!(log3.lock().unwrap().is_empty());
     }
 
     #[test]

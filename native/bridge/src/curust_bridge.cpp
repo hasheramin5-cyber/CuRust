@@ -1014,6 +1014,208 @@ CurustStatus curust_buffer_copy_to_host(
     return curust_buffer_copy_to_host_bytes(ctx, src, dst_host, len_elements, &f32_layout);
 }
 
+static CurustStatus validate_async_pinned_transfer(
+    int32_t exec_device_id,
+    const CurustPinnedBuffer* pinned,
+    const CurustDeviceBuffer* device,
+    size_t len_elements,
+    const CurustEvent* done_event,
+    size_t* out_bytes,
+    const char** out_err
+) noexcept {
+    if (pinned->device_id != exec_device_id || device->device_id != exec_device_id ||
+        done_event->device_id != exec_device_id) {
+        if (out_err) *out_err = "Device mismatch across stream/context, pinned buffer, device buffer, or event";
+        return CURUST_STATUS_INVALID_ARGUMENT;
+    }
+    if (pinned->dtype != device->dtype || pinned->elem_size != device->elem_size ||
+        pinned->elem_size == 0u) {
+        if (out_err) *out_err = "Dtype or element size mismatch between pinned and device buffers";
+        return CURUST_STATUS_INVALID_ARGUMENT;
+    }
+    if (!curust_internal_checked_mul_size(len_elements, pinned->elem_size, out_bytes)) {
+        if (out_err) *out_err = "Async pinned transfer byte size overflow";
+        return CURUST_STATUS_INVALID_ARGUMENT;
+    }
+    if (len_elements > pinned->len || len_elements > device->len) {
+        if (out_err) *out_err = "Async pinned transfer length exceeds buffer capacity";
+        return CURUST_STATUS_INVALID_ARGUMENT;
+    }
+    return CURUST_STATUS_OK;
+}
+
+CurustStatus curust_stream_copy_h2d_async(
+    CurustStream* stream,
+    const CurustPinnedBuffer* src,
+    CurustDeviceBuffer* dst,
+    size_t len_elements,
+    CurustEvent* done_event
+) {
+    if (!stream || !src || !dst || !done_event) {
+        return CURUST_STATUS_NULL_POINTER;
+    }
+    size_t bytes = 0u;
+    const char* err_msg = nullptr;
+    const CurustStatus v_status = validate_async_pinned_transfer(
+        stream->device_id, src, dst, len_elements, done_event, &bytes, &err_msg
+    );
+    if (v_status != CURUST_STATUS_OK) {
+        set_stream_error(stream, err_msg);
+        return v_status;
+    }
+
+#if CURUST_HAS_CUDA
+    try {
+        cudaError_t err = cudaSetDevice(stream->device_id);
+        if (err != cudaSuccess) {
+            return map_cuda_stream_error(stream, err);
+        }
+        if (bytes > 0u) {
+            err = cudaMemcpyAsync(dst->ptr, src->ptr, bytes, cudaMemcpyHostToDevice, stream->stream);
+            if (err != cudaSuccess) {
+                return map_cuda_stream_error(stream, err);
+            }
+        }
+        err = cudaEventRecord(done_event->event, stream->stream);
+        return map_cuda_stream_error(stream, err);
+    } catch (...) {
+        return CURUST_STATUS_INTERNAL_EXCEPTION;
+    }
+#else
+    (void)bytes;
+    return CURUST_STATUS_NO_CUDA_DEVICE;
+#endif
+}
+
+CurustStatus curust_stream_copy_d2h_async(
+    CurustStream* stream,
+    const CurustDeviceBuffer* src,
+    CurustPinnedBuffer* dst,
+    size_t len_elements,
+    CurustEvent* done_event
+) {
+    if (!stream || !src || !dst || !done_event) {
+        return CURUST_STATUS_NULL_POINTER;
+    }
+    size_t bytes = 0u;
+    const char* err_msg = nullptr;
+    const CurustStatus v_status = validate_async_pinned_transfer(
+        stream->device_id, dst, src, len_elements, done_event, &bytes, &err_msg
+    );
+    if (v_status != CURUST_STATUS_OK) {
+        set_stream_error(stream, err_msg);
+        return v_status;
+    }
+
+#if CURUST_HAS_CUDA
+    try {
+        cudaError_t err = cudaSetDevice(stream->device_id);
+        if (err != cudaSuccess) {
+            return map_cuda_stream_error(stream, err);
+        }
+        if (bytes > 0u) {
+            err = cudaMemcpyAsync(dst->ptr, src->ptr, bytes, cudaMemcpyDeviceToHost, stream->stream);
+            if (err != cudaSuccess) {
+                return map_cuda_stream_error(stream, err);
+            }
+        }
+        err = cudaEventRecord(done_event->event, stream->stream);
+        return map_cuda_stream_error(stream, err);
+    } catch (...) {
+        return CURUST_STATUS_INTERNAL_EXCEPTION;
+    }
+#else
+    (void)bytes;
+    return CURUST_STATUS_NO_CUDA_DEVICE;
+#endif
+}
+
+CurustStatus curust_context_copy_h2d_async(
+    CurustContext* ctx,
+    const CurustPinnedBuffer* src,
+    CurustDeviceBuffer* dst,
+    size_t len_elements,
+    CurustEvent* done_event
+) {
+    if (!ctx || !src || !dst || !done_event) {
+        return CURUST_STATUS_NULL_POINTER;
+    }
+    size_t bytes = 0u;
+    const char* err_msg = nullptr;
+    const CurustStatus v_status = validate_async_pinned_transfer(
+        ctx->device_id, src, dst, len_elements, done_event, &bytes, &err_msg
+    );
+    if (v_status != CURUST_STATUS_OK) {
+        set_context_error(ctx, err_msg);
+        return v_status;
+    }
+
+#if CURUST_HAS_CUDA
+    try {
+        cudaError_t err = cudaSetDevice(ctx->device_id);
+        if (err != cudaSuccess) {
+            return map_cuda_error(ctx, err);
+        }
+        if (bytes > 0u) {
+            err = cudaMemcpyAsync(dst->ptr, src->ptr, bytes, cudaMemcpyHostToDevice, ctx->stream);
+            if (err != cudaSuccess) {
+                return map_cuda_error(ctx, err);
+            }
+        }
+        err = cudaEventRecord(done_event->event, ctx->stream);
+        return map_cuda_error(ctx, err);
+    } catch (...) {
+        return CURUST_STATUS_INTERNAL_EXCEPTION;
+    }
+#else
+    (void)bytes;
+    return CURUST_STATUS_NO_CUDA_DEVICE;
+#endif
+}
+
+CurustStatus curust_context_copy_d2h_async(
+    CurustContext* ctx,
+    const CurustDeviceBuffer* src,
+    CurustPinnedBuffer* dst,
+    size_t len_elements,
+    CurustEvent* done_event
+) {
+    if (!ctx || !src || !dst || !done_event) {
+        return CURUST_STATUS_NULL_POINTER;
+    }
+    size_t bytes = 0u;
+    const char* err_msg = nullptr;
+    const CurustStatus v_status = validate_async_pinned_transfer(
+        ctx->device_id, dst, src, len_elements, done_event, &bytes, &err_msg
+    );
+    if (v_status != CURUST_STATUS_OK) {
+        set_context_error(ctx, err_msg);
+        return v_status;
+    }
+
+#if CURUST_HAS_CUDA
+    try {
+        cudaError_t err = cudaSetDevice(ctx->device_id);
+        if (err != cudaSuccess) {
+            return map_cuda_error(ctx, err);
+        }
+        if (bytes > 0u) {
+            err = cudaMemcpyAsync(dst->ptr, src->ptr, bytes, cudaMemcpyDeviceToHost, ctx->stream);
+            if (err != cudaSuccess) {
+                return map_cuda_error(ctx, err);
+            }
+        }
+        err = cudaEventRecord(done_event->event, ctx->stream);
+        return map_cuda_error(ctx, err);
+    } catch (...) {
+        return CURUST_STATUS_INTERNAL_EXCEPTION;
+    }
+#else
+    (void)bytes;
+    return CURUST_STATUS_NO_CUDA_DEVICE;
+#endif
+}
+
 CurustStatus curust_pinned_alloc(
     int32_t device_id,
     size_t len_elements,

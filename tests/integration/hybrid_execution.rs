@@ -286,3 +286,45 @@ fn typed_buffers_pinned_streams_and_events_lifecycle() {
     assert!(s1.is_ready().unwrap());
     assert!(start.elapsed_ms(&end).unwrap() >= 0.0);
 }
+
+#[test]
+fn async_pinned_ownership_transfer_roundtrip() {
+    use curust_sdk::{CudaStream, PinnedBuffer, TransferDirection};
+
+    if !require_or_skip_cuda("async_pinned_ownership_transfer_roundtrip") {
+        return;
+    }
+
+    let mut ctx = CudaContext::new(0).expect("device 0 context");
+    let mut stream = CudaStream::new(0).expect("stream");
+
+    // f32 H2D -> D2H round-trip via PendingTransfer::wait()
+    let data: Vec<f32> = (0..128).map(|i| i as f32 * 0.5 - 3.0).collect();
+    let host_in = PinnedBuffer::from_slice(&data).unwrap();
+    let dev = ctx.alloc_typed::<f32>(data.len()).unwrap();
+    let p_h2d = stream.copy_h2d_async(host_in, dev).unwrap();
+    assert_eq!(p_h2d.direction(), TransferDirection::HostToDevice);
+    let (mut host_buf, dev_buf) = p_h2d.wait().unwrap();
+    host_buf.fill(0.0);
+
+    let p_d2h = stream.copy_d2h_async(dev_buf, host_buf).unwrap();
+    assert_eq!(p_d2h.direction(), TransferDirection::DeviceToHost);
+    let (host_out, dev_out) = p_d2h.wait().unwrap();
+    assert_eq!(host_out.as_slice(), data.as_slice());
+
+    // Early Drop path must synchronize cleanly without error/crash.
+    let p_drop = stream.copy_h2d_async(host_out, dev_out).unwrap();
+    drop(p_drop);
+
+    // Mismatched length returns TransferError with intact buffers.
+    let short_host = PinnedBuffer::<f32>::new(4).unwrap();
+    let long_dev = ctx.alloc_typed::<f32>(8).unwrap();
+    let err = match stream.copy_h2d_async(short_host, long_dev) {
+        Ok(_) => panic!("expected length mismatch TransferError"),
+        Err(e) => e,
+    };
+    let (cu_err, recovered_h, recovered_d) = err.into_parts();
+    assert!(matches!(cu_err, CuRustError::LengthMismatch { .. }));
+    assert_eq!(recovered_h.len(), 4);
+    assert_eq!(recovered_d.len(), 8);
+}
