@@ -4,6 +4,40 @@ All notable changes to CuRust are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.8.0] - 2026-12-24 (Final)
+
+Final wrap-up release under feature freeze (no new features, dtypes, kernels, or refactors). All native, `cuda-backend`, and Python binding source code matches the verified Tesla T4 GPU PASS commit `e297692`.
+
+### Fixed
+- `crates/python/tests/test_curust.py` (`test_pinned_and_async_transfer_safety`, PR #20): asserted `memoryview(pin)` raises `InvalidInputError` while in flight and `np.asarray(pin)` exposes no backing memory (raises or returns a 0-d `object` array wrapping `pin`, since NumPy swallows buffer-export exceptions). Documented this behavior in `docs/ffi.md` and `README.md`.
+- `pyproject.toml`: set `sdist-generator = "git"` under `[tool.maturin]` so Python source distributions (`sdist`) include `CMakeLists.txt` and all `native/bridge/` and `native/cuda/` sources instead of omitting them under the default `cargo` generator.
+
+### Added
+- `scripts/verify_gpu.sh` and `.gitattributes` (`*.sh text eol=lf`, PR #20): one-command GPU verification script for fresh NVIDIA GPU hosts (`CURUST_REQUIRE_CUDA=1 cargo test --workspace`, Rust examples, CUDA Python wheel build/install, full `pytest` suite, Python example, and `compute-sanitizer --tool memcheck --leak-check full`).
+- PR safety & governance (PR #21, PR #22): added `pip` ecosystem to `.github/dependabot.yml` (no auto-merge), enabled Dependabot vulnerability alerts and automated security fixes, added `deny.toml` and `cargo-deny` CI job (`advisories licenses sources`), added `.github/workflows/dependency-review.yml` (`actions/dependency-review-action@v5`, `fail-on-severity: moderate`), added `.coderabbit.yaml` (advisory review verdict/impact/coding-agent prompt format), updated `CONTRIBUTING.md` (`@coderabbitai review` manual trigger and `scripts/verify_gpu.sh` requirement), and protected `main` (PR required, all 8 CI checks required, branch up to date, 0 approving reviews required, force-push and deletion blocked).
+- Static GitHub Pages documentation site (`site/index.html`) and deployment workflow (`.github/workflows/pages.yml`), live at `https://hasheramin5-cyber.github.io/CuRust/`.
+
+### Changed
+- Cleaned up `README.md` (PR #25): removed repetition, added true-fact shields.io badges, added **GPU Verification** section with exact `e297692` facts and unverified items, and synced `docs/performance.md`.
+- Updated GitHub repository description, Pages homepage URL, and topics (`rust`, `cuda`, `gpu-computing`, `python`, `pyo3`, `hpc`, `tensor`, `ffi`).
+
+### Verification Status
+- **GPU PASS (`scripts/verify_gpu.sh`, commit `e297692`, `2026-12-23T19:56:11Z`)**:
+  - NVIDIA Tesla T4 (`15360 MiB`, driver `580.82.07`, SM `75`), CUDA `13.0`, `rustc 1.100.1`, `Python 3.13.18`.
+  - `CURUST_REQUIRE_CUDA=1 cargo test --workspace`: passed (1 test skipped: `cross_device_buffer_mismatch_is_rejected`, requires 2 GPUs; 9 `compile_fail` doctests passed).
+  - Rust examples (`hybrid_vector_ops`, `typed_strided_tensors`): ran on `Cuda (Tesla T4)`.
+  - CUDA Python wheel built and installed; `pytest crates/python/tests -v`: `37 passed`; `examples/python_hybrid_ops.py`: ran on `cuda (Tesla T4)`.
+  - `compute-sanitizer --tool memcheck --leak-check full --report-api-errors no`: `0` errors, `0` leaks on `curust_cuda_backend`, `curust_sdk`, `cpu_gpu_parity`, and `hybrid_execution`.
+- **Packaging**: `curust-0.8.0.tar.gz` (`sdist`) and wheel built with `CURUST_ENABLE_CUDA=OFF`; verified `CMakeLists.txt` and `native/` C++/CUDA sources are included in the sdist; clean-directory install from `sdist` passed `pytest` (`37 passed`). Not published to PyPI or crates.io.
+- **CI**: all 8/8 required GitHub Actions checks passed (`Rust CPU Build & Tests`, `Native CMake CPU-Stub Build`, `Native CMake ASan/UBSan Tests`, `Miri Undefined Behavior Check (CPU Crates)`, `CUDA Compile-Only (No GPU Runtime)`, `Python Wheel Build & Tests (CPU-Only)`, `Cargo Deny (Advisories, Licenses, Sources)`, `Dependency Review`).
+- **Remaining unverified items**:
+  - `compute-sanitizer` `racecheck`, `initcheck`, and `synccheck`
+  - GPU Criterion benchmarks (`cuda_initialization`, `cuda_separated_phases`, `cuda_async_pinned`)
+  - Multi-GPU tests (`cross_device_buffer_mismatch_is_rejected`, requires >= 2 GPUs)
+  - Multi-stream hardware overlap profiling (`nsys`)
+  - macOS CPU-only builds
+  - CUDA Toolkit `< 12.4`
+
 ## [0.7.1] - 2026-12-24 (Prerelease — CUDA Python wheel GPU runtime unverified)
 
 ### Security

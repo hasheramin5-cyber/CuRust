@@ -18,7 +18,8 @@ This file documents the architecture, build/test commands, safety invariants, an
 | Integration & parity tests | `tests/integration/hybrid_execution.rs`, `tests/correctness/cpu_gpu_parity.rs` | Hybrid dispatch, lifecycle, dtype/layout checks, multi-threaded stress tests, deterministic strided-layout property tests, and CPU/GPU parity tests |
 | Benchmarks | `benches/compute_bench.rs` | Criterion benchmarks (`cpu_compute`, `cpu_typed_compute`, `cpu_strided_tensor`, and GPU-gated `cuda_initialization`, `cuda_separated_phases`, `cuda_async_pinned`) |
 | Examples | `examples/hybrid_vector_ops.rs`, `examples/typed_strided_tensors.rs`, `examples/python_hybrid_ops.py` | End-to-end hybrid dispatch, typed/strided tensor, and Python/NumPy examples |
-| CI workflow | `.github/workflows/ci.yml` | `rust-cpu`, `cmake-stub-check`, `cmake-asan-ubsan`, `miri-check`, `cuda-compile-only` (`nvidia/cuda:12.4.1-devel-ubuntu22.04`, no GPU runtime), and `python-wheel-cpu` |
+| CI & governance | `.github/workflows/ci.yml`, `.github/workflows/dependency-review.yml`, `.github/workflows/pages.yml`, `deny.toml`, `.coderabbit.yaml`, `.github/dependabot.yml` | `rust-cpu`, `cmake-stub-check`, `cmake-asan-ubsan`, `miri-check`, `cuda-compile-only`, `python-wheel-cpu`, `cargo-deny`, `dependency-review` (`v5`), GitHub Pages deploy, Dependabot (`cargo`, `github-actions`, `pip`), advisory CodeRabbit config |
+| Scripts & site | `scripts/verify_gpu.sh`, `site/index.html` | One-command GPU verification script (Tesla T4 CUDA 13.0) and static GitHub Pages documentation site |
 | Docs & status | `docs/architecture.md`, `docs/ffi.md`, `docs/memory-model.md`, `docs/performance.md`, `docs/UPGRADE_STATUS.md`, `docs/benchmarks/baseline.md`, `docs/benchmarks/phase6.md` | Design docs, memory model, upgrade tracking, raw baseline and Phase 6 benchmarks |
 
 ## Build and Test Commands
