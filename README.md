@@ -162,7 +162,7 @@ cargo run -p curust-sdk --example typed_strided_tensors
 
 ## Python Bindings (`curust`)
 
-CuRust provides optional Python bindings in `crates/python` built with PyO3 and `maturin` (not published to PyPI). Install from source with:
+CuRust provides optional Python bindings in `crates/python` built with PyO3 (`0.29`) and `maturin` for CPython 3.9+ (not published to PyPI). Install from source with:
 
 ```bash
 # CPU-only build (no CUDA toolkit required)
