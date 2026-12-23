@@ -3,9 +3,23 @@
 use std::ffi::CStr;
 use std::os::raw::c_char;
 
-use curust_core::CuRustError;
+use curust_core::{CuRustError, CurustRawDType, FieldLayout};
 
 pub const CURUST_ABI_VERSION: u32 = 1;
+
+/// ABI-aligned layout descriptor for a custom struct field.
+pub type CurustFieldLayout = FieldLayout;
+
+/// ABI-aligned layout descriptor matching `struct CurustTypeLayout` in `curust_ffi.h`.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct CurustTypeLayout {
+    pub dtype: CurustRawDType,
+    pub size: u32,
+    pub align: u32,
+    pub field_count: u32,
+    pub fields: *const CurustFieldLayout,
+}
 
 /// Raw integer status returned across the C ABI boundary so unknown values
 /// cannot produce undefined behavior by directly transmuting into a Rust enum.
@@ -158,6 +172,14 @@ pub fn map_raw_status(
 #[cfg(curust_has_native_bridge)]
 extern "C" {
     pub fn curust_abi_version() -> u32;
+    pub fn curust_dtype_size(dtype: CurustRawDType) -> usize;
+    pub fn curust_dtype_align(dtype: CurustRawDType) -> usize;
+    pub fn curust_validate_kernel_dtype(dtype: CurustRawDType) -> CurustRawStatus;
+    pub fn curust_validate_type_layout(layout: *const CurustTypeLayout) -> CurustRawStatus;
+    pub fn curust_compare_type_layouts(
+        expected: *const CurustTypeLayout,
+        actual: *const CurustTypeLayout,
+    ) -> CurustRawStatus;
     pub fn curust_get_device_count(out_count: *mut i32) -> CurustRawStatus;
     pub fn curust_get_device_info(
         device_id: i32,
@@ -216,7 +238,29 @@ extern "C" {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::mem::{align_of, size_of};
+    use std::mem::{align_of, offset_of, size_of};
+
+    /// Mirror of `CurustSampleParticle` in `native/bridge/include/curust_ffi.h`.
+    #[repr(C)]
+    #[derive(Debug, Clone, Copy, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
+    struct SampleParticle {
+        x: f32,
+        y: f32,
+        mass: f64,
+        id: i64,
+    }
+
+    curust_core::assert_device_layout!(
+        SampleParticle,
+        size = 24,
+        align = 8,
+        fields = [
+            x: f32 => 0,
+            y: f32 => 4,
+            mass: f64 => 8,
+            id: i64 => 16,
+        ]
+    );
 
     #[test]
     fn ffi_struct_layouts_are_stable() {
@@ -224,6 +268,31 @@ mod tests {
         assert_eq!(size_of::<CurustLaunchConfig>(), 8);
         assert_eq!(align_of::<CurustLaunchConfig>(), 4);
         assert!(size_of::<CurustDeviceInfo>() >= 280);
+
+        assert_eq!(size_of::<CurustFieldLayout>(), 16);
+        assert_eq!(align_of::<CurustFieldLayout>(), 4);
+        assert_eq!(offset_of!(CurustFieldLayout, dtype), 0);
+        assert_eq!(offset_of!(CurustFieldLayout, offset), 4);
+        assert_eq!(offset_of!(CurustFieldLayout, size), 8);
+        assert_eq!(offset_of!(CurustFieldLayout, align), 12);
+
+        assert_eq!(offset_of!(CurustTypeLayout, dtype), 0);
+        assert_eq!(offset_of!(CurustTypeLayout, size), 4);
+        assert_eq!(offset_of!(CurustTypeLayout, align), 8);
+        assert_eq!(offset_of!(CurustTypeLayout, field_count), 12);
+        assert_eq!(offset_of!(CurustTypeLayout, fields), 16);
+        #[cfg(target_pointer_width = "64")]
+        {
+            assert_eq!(size_of::<CurustTypeLayout>(), 24);
+            assert_eq!(align_of::<CurustTypeLayout>(), 8);
+        }
+
+        assert_eq!(size_of::<SampleParticle>(), 24);
+        assert_eq!(align_of::<SampleParticle>(), 8);
+        assert_eq!(offset_of!(SampleParticle, x), 0);
+        assert_eq!(offset_of!(SampleParticle, y), 4);
+        assert_eq!(offset_of!(SampleParticle, mass), 8);
+        assert_eq!(offset_of!(SampleParticle, id), 16);
     }
 
     #[test]

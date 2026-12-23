@@ -14,3 +14,6 @@ cuda = []
 
 [dependencies]
 curust-core = { workspace = true }
+
+[dev-dependencies]
+bytemuck = { workspace = true }

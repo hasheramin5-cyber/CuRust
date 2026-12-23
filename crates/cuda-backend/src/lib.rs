@@ -7,7 +7,8 @@ use curust_core::{
     MAX_GRID_SIZE_X,
 };
 use curust_core::{
-    BackendCapabilities, BackendKind, ComputeBackend, CuRustError, LaunchConfig, Result,
+    validate_type_layout, BackendCapabilities, BackendKind, ComputeBackend, CuRustError,
+    LaunchConfig, Result, TypeLayout,
 };
 
 #[cfg(curust_has_native_bridge)]
@@ -55,7 +56,44 @@ mod native_impl {
         map_raw_status(raw_status, detail)
     }
 
+    /// Validates a [`TypeLayout`] via the native C++ bridge.
+    pub fn validate_type_layout_ffi(layout: &TypeLayout) -> Result<()> {
+        validate_type_layout(layout)?;
+        let size = u32::try_from(layout.size).map_err(|_| {
+            CuRustError::InvalidInput(format!("type size {} exceeds u32::MAX", layout.size))
+        })?;
+        let align = u32::try_from(layout.align).map_err(|_| {
+            CuRustError::InvalidInput(format!("type align {} exceeds u32::MAX", layout.align))
+        })?;
+        let field_count = u32::try_from(layout.fields.len()).map_err(|_| {
+            CuRustError::InvalidInput(format!(
+                "field count {} exceeds u32::MAX",
+                layout.fields.len()
+            ))
+        })?;
+        let ffi_layout = ffi::CurustTypeLayout {
+            dtype: layout.dtype.as_raw(),
+            size,
+            align,
+            field_count,
+            fields: if layout.fields.is_empty() {
+                ptr::null()
+            } else {
+                layout.fields.as_ptr()
+            },
+        };
+        // SAFETY: `ffi_layout` and its borrowed `fields` slice remain valid for the duration
+        // of the synchronous `curust_validate_type_layout` call.
+        let status = unsafe { ffi::curust_validate_type_layout(&ffi_layout) };
+        check_status(ptr::null_mut(), status)
+    }
+
     /// Returns `true` if the native CUDA bridge is compiled and at least one CUDA device exists.
+    /// Validates a [`TypeLayout`] using core Rust rules when the native bridge is disabled.
+    pub fn validate_type_layout_ffi(layout: &TypeLayout) -> Result<()> {
+        validate_type_layout(layout)
+    }
+
     pub fn is_cuda_available() -> bool {
         device_count().map(|c| c > 0).unwrap_or(false)
     }
@@ -396,6 +434,11 @@ mod stub_impl {
             backend: "CUDA",
             reason: "CuRust was built without the native CUDA bridge (CUDA toolkit/CMake unavailable or disabled).".to_owned(),
         }
+    }
+
+    /// Validates a [`TypeLayout`] using core Rust rules when the native bridge is disabled.
+    pub fn validate_type_layout_ffi(layout: &TypeLayout) -> Result<()> {
+        validate_type_layout(layout)
     }
 
     pub fn is_cuda_available() -> bool {
