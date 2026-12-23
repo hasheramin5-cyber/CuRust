@@ -1,0 +1,22 @@
+[package]
+name = "curust-python"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "Python bindings (PyO3 + maturin) for CuRust."
+
+[lib]
+name = "_curust"
+crate-type = ["cdylib", "rlib"]
+
+[features]
+default = []
+extension-module = ["pyo3/extension-module"]
+
+[dependencies]
+curust-core = { workspace = true }
+curust-cuda-backend = { workspace = true }
+curust-sdk = { workspace = true }
+pyo3 = { workspace = true }

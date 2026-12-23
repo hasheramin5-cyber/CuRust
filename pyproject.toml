@@ -1,0 +1,21 @@
+[build-system]
+requires = ["maturin>=1.7,<2.0"]
+build-backend = "maturin"
+
+[project]
+name = "curust"
+dynamic = ["version"]
+description = "Hybrid Rust and CUDA compute library with NumPy buffer protocol interoperability."
+readme = "README.md"
+license = { file = "LICENSE" }
+requires-python = ">=3.9"
+authors = [{ name = "CuRust Contributors" }]
+
+[project.optional-dependencies]
+dev = ["numpy>=1.24", "pytest>=7.0"]
+
+[tool.maturin]
+manifest-path = "crates/python/Cargo.toml"
+python-source = "crates/python/python"
+module-name = "curust._curust"
+features = ["extension-module"]
