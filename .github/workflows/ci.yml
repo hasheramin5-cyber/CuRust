@@ -40,3 +40,61 @@ jobs:
         run: cmake --build build --parallel
       - name: Run C++ bridge tests
         run: ctest --test-dir build --output-on-failure
+
+  cmake-asan-ubsan:
+    name: Native CMake ASan/UBSan Tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Configure CMake (CUDA OFF, ASan + UBSan)
+        run: >-
+          cmake -S . -B build-asan -DCMAKE_BUILD_TYPE=Debug
+          -DCURUST_ENABLE_CUDA=OFF -DCURUST_BUILD_TESTS=ON
+          -DCMAKE_CXX_FLAGS="-fsanitize=address,undefined -fno-omit-frame-pointer -g -O1"
+          -DCMAKE_EXE_LINKER_FLAGS="-fsanitize=address,undefined"
+      - name: Build CMake ASan/UBSan target
+        run: cmake --build build-asan --parallel
+      - name: Run C++ bridge tests under ASan/UBSan
+        run: ctest --test-dir build-asan --output-on-failure
+
+  miri-check:
+    name: Miri Undefined Behavior Check (CPU Crates)
+    runs-on: ubuntu-latest
+    env:
+      CURUST_ENABLE_CUDA: "OFF"
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@nightly
+        with:
+          components: miri
+      - name: Run Miri on library unit tests
+        run: cargo miri test -p curust-core -p curust-cpu-backend -p curust-cuda-backend --lib
+
+  cuda-compile-only:
+    name: CUDA Compile-Only (No GPU Runtime)
+    runs-on: ubuntu-latest
+    container:
+      image: nvidia/cuda:12.4.1-devel-ubuntu22.04
+    env:
+      CUDA_PATH: /usr/local/cuda
+      CURUST_ENABLE_CUDA: "ON"
+      CURUST_REQUIRE_CUDA: "1"
+      CURUST_CUDA_ARCHITECTURES: "75;80;86;89"
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install build dependencies and Rust toolchain
+        run: |
+          apt-get update
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends curl ca-certificates cmake build-essential pkg-config git
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain stable --component rustfmt,clippy
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          echo "/usr/local/cuda/bin" >> "$GITHUB_PATH"
+      - name: Configure and build native C++/CUDA bridge (no GPU runtime)
+        run: |
+          cmake -S . -B build-cuda -DCURUST_ENABLE_CUDA=ON -DCURUST_BUILD_TESTS=ON -DCMAKE_CUDA_ARCHITECTURES="75;80;86;89"
+          cmake --build build-cuda --parallel
+          ctest --test-dir build-cuda --output-on-failure
+      - name: Clippy and compile workspace with CUDA enabled (no execution)
+        run: |
+          cargo clippy --workspace --all-targets -- -D warnings
+          cargo test --workspace --no-run
