@@ -40,17 +40,15 @@ Large positive deltas on `65536` in this run are accompanied by heavy scheduler/
 
 Multiple non-blocking CUDA streams enable concurrent submission and remove host-side serialization, and the reusable `DeviceBufferPool` avoids `cudaFree` implicit synchronization. **However, multiple streams do not guarantee hardware kernel overlap** — actual overlap depends on GPU SM/copy-engine utilization, pinned host memory, kernel duration, and driver scheduling.
 
-Do not claim GPU overlap without measuring it on target hardware using a profiler (for example NVIDIA Nsight Systems, `nsys profile --stats=true ...`) or comparing single-stream vs. multi-stream total elapsed wall time including synchronization. As of `v0.7.0`, GPU runtime overlap has **not** been measured locally or in CI.
+Do not claim GPU overlap without measuring it on target hardware using a profiler (for example NVIDIA Nsight Systems, `nsys profile --stats=true ...`) or comparing single-stream vs. multi-stream total elapsed wall time including synchronization. GPU runtime overlap has **not** been measured locally or in CI.
 
-## GPU Hardware Verification Status (Phase 7 Gate)
+## GPU Hardware Verification Status
 
-Verified externally on an **NVIDIA Tesla T4 (CUDA 13.0)** at commit `dd6a8c9` (`v0.6.0`):
+Verified with `scripts/verify_gpu.sh` (`RESULT: PASS (exit=0)`) on `2026-12-23T19:56:11Z` at commit `e297692` (`e2976920233eca72003e8f45566235722b3d388d`):
 
-- `CURUST_REQUIRE_CUDA=1 cargo test --workspace`: exited `0` (one test skipped: `cross_device_buffer_mismatch_is_rejected`, requires 2 GPUs).
-- `compute-sanitizer --tool memcheck` with leak check (`--report-api-errors no`): `0` errors, `0` leaks on the `cuda-backend`, `sdk`, `cpu_gpu_parity`, and `hybrid_execution` test binaries.
-- `core` and `cpu-backend` test binaries exited `255` under `compute-sanitizer` with no error summary (CPU-only crates).
-
-Still **unverified**: `racecheck`, `initcheck`, `synccheck`, GPU Criterion benchmarks, multi-GPU tests, multi-stream hardware overlap, and CUDA Python wheel runtime execution.
+- **Hardware / Toolchains**: NVIDIA Tesla T4 (`15360 MiB`, driver `580.82.07`, SM `75`), CUDA `13.0`, `rustc 1.100.1`, `Python 3.13.18`.
+- **Passed**: `CURUST_REQUIRE_CUDA=1 cargo test --workspace` (1 test skipped: `cross_device_buffer_mismatch_is_rejected`, requires 2 GPUs), Rust examples (`hybrid_vector_ops`, `typed_strided_tensors`) on `Cuda (Tesla T4)`, CUDA Python wheel + `pytest` (`37 passed`) + `examples/python_hybrid_ops.py` on `cuda (Tesla T4)`, and `compute-sanitizer --tool memcheck --leak-check full --report-api-errors no` (`0` errors, `0` leaks on `curust_cuda_backend`, `curust_sdk`, `cpu_gpu_parity`, and `hybrid_execution`).
+- **Still unverified**: `racecheck`, `initcheck`, `synccheck`, GPU Criterion benchmarks, multi-GPU (`>= 2` GPUs), multi-stream hardware overlap (`nsys`), macOS CPU-only builds, and CUDA Toolkit `< 12.4`.
 
 ## Commands for Real NVIDIA GPU Verification
 
