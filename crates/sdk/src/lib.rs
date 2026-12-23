@@ -2,7 +2,8 @@ pub use curust_core::{
     as_device_bytes, as_device_bytes_mut, assert_device_layout, dtype_of, validate_kernel_dtype,
     validate_layout_match, validate_type_layout, BackendCapabilities, BackendKind,
     BackendPreference, ComputeBackend, CuRustError, CurustRawDType, DType, DeviceCopy, FieldLayout,
-    LaunchConfig, NumericElement, Pod, Result, TypeLayout, Zeroable, MAX_SUPPORTED_ALIGN,
+    HostTensor, LaunchConfig, MemoryOrder, NumericElement, Pod, Result, TensorLayout, TensorView,
+    TensorViewMut, TypeLayout, Zeroable, MAX_SUPPORTED_ALIGN, MAX_TENSOR_RANK,
 };
 pub use curust_cpu_backend::CpuBackend;
 pub use curust_cuda_backend::{
@@ -119,6 +120,53 @@ impl Executor {
         match &self.backend {
             ActiveBackend::Cpu(backend) => backend.vector_add(a, b, out),
             ActiveBackend::Cuda(backend) => backend.vector_add(a, b, out),
+        }
+    }
+
+    /// Executes `y[i] = alpha * x[i] + y[i]` for any supported [`NumericElement`].
+    pub fn axpy_typed<T: NumericElement>(&self, alpha: T, x: &[T], y: &mut [T]) -> Result<()> {
+        match &self.backend {
+            ActiveBackend::Cpu(b) => b.axpy_typed(alpha, x, y),
+            ActiveBackend::Cuda(b) => b.axpy_typed(alpha, x, y),
+        }
+    }
+
+    /// Executes `out[i] = a[i] + b[i]` for any supported [`NumericElement`].
+    pub fn vector_add_typed<T: NumericElement>(
+        &self,
+        a: &[T],
+        b: &[T],
+        out: &mut [T],
+    ) -> Result<()> {
+        match &self.backend {
+            ActiveBackend::Cpu(b_cpu) => b_cpu.vector_add_typed(a, b, out),
+            ActiveBackend::Cuda(b_gpu) => b_gpu.vector_add_typed(a, b, out),
+        }
+    }
+
+    /// Executes elementwise `y = alpha * x + y` on strided tensors of equal shape.
+    pub fn tensor_axpy<T: NumericElement>(
+        &self,
+        alpha: T,
+        x: &TensorView<'_, T>,
+        y: &mut TensorViewMut<'_, T>,
+    ) -> Result<()> {
+        match &self.backend {
+            ActiveBackend::Cpu(b) => b.tensor_axpy(alpha, x, y),
+            ActiveBackend::Cuda(b) => b.tensor_axpy(alpha, x, y),
+        }
+    }
+
+    /// Executes elementwise `out = a + b` on strided tensors of equal shape.
+    pub fn tensor_add<T: NumericElement>(
+        &self,
+        a: &TensorView<'_, T>,
+        b: &TensorView<'_, T>,
+        out: &mut TensorViewMut<'_, T>,
+    ) -> Result<()> {
+        match &self.backend {
+            ActiveBackend::Cpu(b_cpu) => b_cpu.tensor_add(a, b, out),
+            ActiveBackend::Cuda(b_gpu) => b_gpu.tensor_add(a, b, out),
         }
     }
 }
