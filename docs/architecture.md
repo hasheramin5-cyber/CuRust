@@ -11,12 +11,12 @@ CuRust is structured as a layered hybrid CPU/GPU computing framework with strict
 | Rust Core | `crates/core` (`curust-core`) | `ComputeBackend` trait, `CuRustError`, `LaunchConfig`, slice/config validation |
 | CPU Backend | `crates/cpu-backend` (`curust-cpu-backend`) | Pure-Rust deterministic CPU execution and fallback |
 | FFI & Safe Wrapper | `crates/cuda-backend` (`curust-cuda-backend`) | `#[repr(C)]` bindings, `CudaContext`, `CudaDeviceBuffer`, `CudaBackend` |
-| C ABI Contract | `native/bridge/include/curust_ffi.h` | Stable C-compatible opaque handles and status codes |
-| C++ CUDA Bridge | `native/bridge/src/curust_bridge.cpp` | CUDA stream/memory lifecycle and C++ exception containment |
-| CUDA Kernels | `native/cuda/kernels/vector_ops.cu` | Coalesced grid-stride GPU kernels (`axpy`, `vector_add`) |
-| Build Orchestrator | `crates/cuda-backend/build.rs` + `CMakeLists.txt` | Toolchain detection, NVCC compilation, and static/dynamic linking |
+| C ABI Contract | `crates/cuda-backend/native/bridge/include/curust_ffi.h` | Stable C-compatible opaque handles and status codes |
+| C++ CUDA Bridge | `crates/cuda-backend/native/bridge/src/curust_bridge.cpp` | CUDA stream/memory lifecycle and C++ exception containment |
+| CUDA Kernels | `crates/cuda-backend/native/cuda/kernels/vector_ops.cu` | Coalesced grid-stride GPU kernels (`axpy`, `vector_add`) |
+| Build Orchestrator | `crates/cuda-backend/build.rs` + `crates/cuda-backend/native/CMakeLists.txt` | Toolchain detection, NVCC compilation, and static/dynamic linking |
 
-Workspace-level `tests/`, `benches/`, and `examples/` targets are wired through `crates/sdk/Cargo.toml`.
+Crate-level `tests/`, `benches/`, and `examples/` targets live inside `crates/sdk/` (`examples/python_hybrid_ops.py` stays at the repository root).
 
 ## Hybrid Dispatch Model
 

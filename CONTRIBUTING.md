@@ -11,8 +11,8 @@ CuRust is organized into four Rust workspace crates and two native layers:
 - `crates/cuda-backend` (`curust-cuda-backend`): `build.rs` CMake orchestration, `#[repr(C)]` FFI bindings (ABI v2), thread-safe `StreamPool` and `DeviceBufferPool` (`pool.rs`, lock covers pool bookkeeping only), and safe RAII wrappers (`CudaContext`, `CudaDeviceBuffer`, `DeviceBuffer<T>`, `PinnedBuffer<T>`, `PendingTransfer<T>`, `EventGuardedBuffer<T>`, `CudaStream`, `CudaEvent`, `CudaBackend`).
 - `crates/sdk` (`curust-sdk`): Public `Executor` API and workspace integration/parity/benchmark/example wiring.
 - `crates/python` (`curust-python`): PyO3 + maturin Python bindings (`curust._curust`), PEP 3118 buffer protocol, GIL-released execution, type stubs, and `pytest` suite (`crates/python/tests/`).
-- `native/bridge`: C ABI header (`curust_ffi.h`, v2), C++ CUDA resource-management bridge (`curust_bridge.cpp`), and dependency-free CTest suite (`native/bridge/tests/bridge_tests.cpp`).
-- `native/cuda`: CUDA kernel headers and explicitly instantiated templated `vector_ops.cu` (`float`, `double`, `int32_t`, `int64_t`, contiguous and strided).
+- `crates/cuda-backend/native/bridge`: C ABI header (`curust_ffi.h`, v2), C++ CUDA resource-management bridge (`curust_bridge.cpp`), and dependency-free CTest suite (`crates/cuda-backend/native/bridge/tests/bridge_tests.cpp`).
+- `crates/cuda-backend/native/cuda`: CUDA kernel headers and explicitly instantiated templated `vector_ops.cu` (`float`, `double`, `int32_t`, `int64_t`, contiguous and strided).
 
 See [AGENTS.md](AGENTS.md), [docs/architecture.md](docs/architecture.md), [docs/memory-model.md](docs/memory-model.md), and [docs/ffi.md](docs/ffi.md) before modifying cross-language interfaces.
 
@@ -65,10 +65,10 @@ GitHub Actions (`.github/workflows/ci.yml`) also runs:
 
 ## Native CUDA Change Requirements
 
-GitHub Actions CI has **no NVIDIA GPU runtime**. Changes touching `native/`, `crates/cuda-backend/`, or Python pinned/stream code (`crates/python/src/pinned.rs`, `crates/python/src/buffer.rs`, or pinned/stream tests) must:
+GitHub Actions CI has **no NVIDIA GPU runtime**. Changes touching `crates/cuda-backend/native/`, `crates/cuda-backend/`, or Python pinned/stream code (`crates/python/src/pinned.rs`, `crates/python/src/buffer.rs`, or pinned/stream tests) must:
 
 1. Preserve C++ exception containment across all `extern "C"` entry points.
-2. Keep `native/bridge/include/curust_ffi.h` and `crates/cuda-backend/src/ffi.rs` strictly aligned.
+2. Keep `crates/cuda-backend/native/bridge/include/curust_ffi.h` and `crates/cuda-backend/src/ffi.rs` strictly aligned.
 3. Preserve CPU-only stub compilation (`CURUST_ENABLE_CUDA=OFF`).
 4. Run `scripts/verify_gpu.sh` on an NVIDIA GPU host (for example, a Colab T4) and paste its PASS/FAIL summary (including commit, GPU, CUDA version, and `compute-sanitizer memcheck` status) in the pull request before merging.
 

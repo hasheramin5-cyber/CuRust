@@ -7,7 +7,7 @@ use std::os::raw::c_char;
 
 use curust_core::{CuRustError, CurustRawDType, FieldLayout};
 
-/// ABI version matching `CURUST_ABI_VERSION` in `native/bridge/include/curust_ffi.h`.
+/// ABI version matching `CURUST_ABI_VERSION` in `crates/cuda-backend/native/bridge/include/curust_ffi.h`.
 pub const CURUST_ABI_VERSION: u32 = 2;
 
 /// Maximum tensor rank matching `CURUST_MAX_TENSOR_RANK` in `curust_ffi.h`.
@@ -487,7 +487,7 @@ mod tests {
     use super::*;
     use std::mem::{align_of, offset_of, size_of};
 
-    /// Mirror of `CurustSampleParticle` in `native/bridge/include/curust_ffi.h`.
+    /// Mirror of `CurustSampleParticle` in `crates/cuda-backend/native/bridge/include/curust_ffi.h`.
     #[repr(C)]
     #[derive(Debug, Clone, Copy, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
     struct SampleParticle {

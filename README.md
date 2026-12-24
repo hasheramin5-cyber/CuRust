@@ -5,30 +5,30 @@
 [![Release](https://img.shields.io/github/v/release/hasheramin5-cyber/CuRust?label=Release)](https://github.com/hasheramin5-cyber/CuRust/releases/latest)
 [![CI](https://github.com/hasheramin5-cyber/CuRust/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/hasheramin5-cyber/CuRust/actions/workflows/ci.yml)
 [![Rust](https://img.shields.io/badge/Rust-2021%20Edition-000000?logo=rust)](https://www.rust-lang.org/)
-[![PyO3](https://img.shields.io/badge/PyO3-0.29-DEA584?logo=rust)](crates/python/Cargo.toml)
-[![Python](https://img.shields.io/badge/Python-%3E%3D3.9-3776AB?logo=python&logoColor=white)](pyproject.toml)
-[![C++17](https://img.shields.io/badge/C%2B%2B-17-00599C?logo=cplusplus&logoColor=white)](CMakeLists.txt)
+[![PyO3](https://img.shields.io/badge/PyO3-0.29-DEA584?logo=rust)](https://github.com/hasheramin5-cyber/CuRust/blob/main/crates/python/Cargo.toml)
+[![Python](https://img.shields.io/badge/Python-%3E%3D3.9-3776AB?logo=python&logoColor=white)](https://github.com/hasheramin5-cyber/CuRust/blob/main/pyproject.toml)
+[![C++17](https://img.shields.io/badge/C%2B%2B-17-00599C?logo=cplusplus&logoColor=white)](https://github.com/hasheramin5-cyber/CuRust/blob/main/CMakeLists.txt)
 [![CUDA](https://img.shields.io/badge/NVIDIA-CUDA-76B900?logo=nvidia)](https://developer.nvidia.com/cuda-toolkit)
-[![GPU Tested](https://img.shields.io/badge/GPU%20Tested-Tesla%20T4%20%7C%20CUDA%2013.0-76B900?logo=nvidia)](#gpu-verification)
+[![GPU Tested](https://img.shields.io/badge/GPU%20Tested-Tesla%20T4%20%7C%20CUDA%2013.0-76B900?logo=nvidia)](https://github.com/hasheramin5-cyber/CuRust#gpu-verification)
 [![CMake](https://img.shields.io/badge/CMake-%3E%3D3.20-064F8C?logo=cmake)](https://cmake.org/)
-[![Platforms](https://img.shields.io/badge/Platforms-Linux%20%7C%20Windows-555555)](#supported-hardware--cuda--os-matrix)
-[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+[![Platforms](https://img.shields.io/badge/Platforms-Linux%20%7C%20Windows-555555)](https://github.com/hasheramin5-cyber/CuRust#supported-hardware--cuda--os-matrix)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](https://github.com/hasheramin5-cyber/CuRust/blob/main/LICENSE)
 
 ## Overview
 
 CuRust is a modular Rust and NVIDIA CUDA library for hybrid CPU/GPU computing. It separates public Rust APIs, backend contracts, CPU fallback execution, FFI bindings, C++ resource management, and CUDA kernels so CPU-only builds and GPU acceleration share one consistent interface without leaking raw pointers or C++ exceptions across language boundaries.
 
-Deep design and contract details live in [docs/architecture.md](docs/architecture.md), [docs/ffi.md](docs/ffi.md), [docs/memory-model.md](docs/memory-model.md), and [docs/performance.md](docs/performance.md).
+Deep design and contract details live in [docs/architecture.md](https://github.com/hasheramin5-cyber/CuRust/blob/main/docs/architecture.md), [docs/ffi.md](https://github.com/hasheramin5-cyber/CuRust/blob/main/docs/ffi.md), [docs/memory-model.md](https://github.com/hasheramin5-cyber/CuRust/blob/main/docs/memory-model.md), and [docs/performance.md](https://github.com/hasheramin5-cyber/CuRust/blob/main/docs/performance.md).
 
 ## Key Capabilities
 
 - **Safe Rust API (`curust-sdk`)**: `Executor` and `ExecutorConfig` for hybrid CPU/GPU dispatch (`axpy`, `vector_add`, typed slices, and N-D strided tensors).
 - **Backend Contracts (`curust-core`)**: `ComputeBackend`, `DType`, sealed `NumericElement` (`f32`, `f64`, `i32`, `i64`), `DeviceCopy` (`bytemuck::Pod + Zeroable`), `TypeLayout`, `TensorLayout`/`HostTensor`/`TensorView`/`TensorViewMut`, and validation helpers.
 - **CPU Fallback (`curust-cpu-backend`)**: Pure-Rust backend that builds and passes tests with no GPU or CUDA toolkit.
-- **ABI v2 C++ Bridge (`native/bridge`)**: Opaque handles, checked size/bounds validation, `std::unique_ptr` rollback, exception containment, and CTest tests (`curust_bridge_tests`).
-- **Typed & Strided Kernels (`native/cuda`)**: Templated contiguous and strided `axpy`/`vector_add` kernels for `float`, `double`, `int32_t`, and `int64_t` (unsigned wrapping int math, `fma`/`fmaf`).
+- **ABI v2 C++ Bridge (`crates/cuda-backend/native/bridge`)**: Opaque handles, checked size/bounds validation, `std::unique_ptr` rollback, exception containment, and CTest tests (`curust_bridge_tests`).
+- **Typed & Strided Kernels (`crates/cuda-backend/native/cuda`)**: Templated contiguous and strided `axpy`/`vector_add` kernels for `float`, `double`, `int32_t`, and `int64_t` (unsigned wrapping int math, `fma`/`fmaf`).
 - **Pinned Memory & Pooling (`curust-cuda-backend`)**: Ownership-transfer `PendingTransfer<T>` for async pinned H2D/D2H, thread-safe `StreamPool` and bucketed `DeviceBufferPool` (the lock covers pool bookkeeping only), and `EventGuardedBuffer<T>`.
-- **Benchmark Harness**: Criterion benchmarks separating CPU baselines from GPU-gated CUDA phases (`benches/compute_bench.rs`).
+- **Benchmark Harness**: Criterion benchmarks separating CPU baselines from GPU-gated CUDA phases (`crates/sdk/benches/compute_bench.rs`).
 
 ## Architecture
 
@@ -38,12 +38,12 @@ flowchart LR
     Core --> CPU["CPU Backend (crates/cpu-backend)"]
     Core --> CUDA_RS["CUDA Backend (crates/cuda-backend)"]
     CUDA_RS --> FFI["FFI Bindings (crates/cuda-backend/src/ffi.rs)"]
-    FFI --> ABI["C ABI v2 (native/bridge/include/curust_ffi.h)"]
-    ABI --> Bridge["C++ CUDA Bridge (native/bridge/src/curust_bridge.cpp)"]
-    Bridge --> Kernels["CUDA Kernels (native/cuda/kernels/vector_ops.cu)"]
+    FFI --> ABI["C ABI v2 (crates/cuda-backend/native/bridge/include/curust_ffi.h)"]
+    ABI --> Bridge["C++ CUDA Bridge (crates/cuda-backend/native/bridge/src/curust_bridge.cpp)"]
+    Bridge --> Kernels["CUDA Kernels (crates/cuda-backend/native/cuda/kernels/vector_ops.cu)"]
     Kernels --> GPU["GPU Execution"]
 
-    Build["Build Orchestrator (build.rs + CMakeLists.txt + NVCC)"] -.-> Bridge
+    Build["Build Orchestrator (build.rs + native/CMakeLists.txt + NVCC)"] -.-> Bridge
     Build -.-> Kernels
 ```
 
@@ -52,23 +52,16 @@ flowchart LR
 ```text
 CuRust/
 ├── Cargo.toml                  # Cargo workspace manifest
-├── CMakeLists.txt              # Top-level native C++/CUDA CMake configuration
+├── CMakeLists.txt              # Top-level CMake wrapper delegating to crates/cuda-backend/native
 ├── deny.toml                   # cargo-deny policy (advisories, licenses, sources)
 ├── LICENSE                     # MIT License
 ├── crates/
 │   ├── core/                   # Traits, DType, NumericElement, DeviceCopy, TensorLayout
 │   ├── cpu-backend/            # Pure-Rust CPU backend
-│   ├── cuda-backend/           # build.rs, ABI v2 FFI, pools, RAII handles
-│   ├── python/                 # PyO3 + maturin bindings, stubs, and pytest suite
-│   └── sdk/                    # Public Executor API and test/bench/example wiring
-├── native/
-│   ├── bridge/                 # C ABI v2 header, C++ bridge, and CTest suite
-│   └── cuda/                   # CUDA headers and templated vector_ops.cu
-├── tests/
-│   ├── integration/            # Hybrid dispatch, lifecycle, layout, async, stress tests
-│   └── correctness/            # CPU vs. CUDA parity, special values, property tests
-├── benches/compute_bench.rs    # Separated-phase Criterion benchmarks
-├── examples/                   # Rust and Python examples
+│   ├── cuda-backend/           # build.rs, ABI v2 FFI, pools, RAII handles, native/ (bridge + cuda)
+│   ├── python/                 # PyO3 + maturin bindings, stubs, and pytest suite (publish = false)
+│   └── sdk/                    # Public Executor API, tests/, benches/, and Rust examples/
+├── examples/                   # Python example (python_hybrid_ops.py)
 ├── scripts/                    # Helper scripts including verify_gpu.sh
 └── docs/                       # Architecture, FFI, memory model, benchmarks, status
 ```
@@ -86,7 +79,7 @@ git clone https://github.com/hasheramin5-cyber/CuRust.git
 cd CuRust
 ```
 
-On Windows, run Cargo and CMake commands from a Developer PowerShell or after calling `vcvars64.bat`. Packages are not published to PyPI or crates.io.
+On Windows, run Cargo and CMake commands from a Developer PowerShell or after calling `vcvars64.bat`. Packages are not published to PyPI or crates.io yet.
 
 ## Build Instructions
 
@@ -97,7 +90,7 @@ cargo build --workspace
 # Force CPU-only mode
 CURUST_ENABLE_CUDA=OFF cargo build --workspace
 
-# Require CUDA with explicit SM architectures
+# Require CUDA with explicit SM architectures (fails loudly if nvcc/CMake missing)
 CURUST_REQUIRE_CUDA=1 CURUST_CUDA_ARCHITECTURES="75;80;86;89" cargo build --workspace
 ```
 
@@ -148,13 +141,13 @@ cargo run -p curust-sdk --example typed_strided_tensors
 
 ## Python Bindings (`curust`)
 
-Optional bindings in `crates/python` (PyO3 `0.29` + `maturin`, CPython `>=3.9`). Install from source:
+Optional bindings in `crates/python` (PyO3 `0.29` + `maturin`, CPython `>=3.9`). **Prebuilt wheels are CPU-only**; build from source with `CURUST_ENABLE_CUDA=ON CURUST_REQUIRE_CUDA=1` for CUDA execution:
 
 ```bash
-# CPU-only
+# CPU-only from source
 CURUST_ENABLE_CUDA=OFF pip install .
 
-# Opt-in CUDA
+# Opt-in CUDA from source (requires CMake >= 3.20, CUDA Toolkit / nvcc, C++17 compiler)
 CURUST_ENABLE_CUDA=ON CURUST_REQUIRE_CUDA=1 CURUST_CUDA_ARCHITECTURES="75;80;86;89" pip install .
 ```
 
@@ -208,13 +201,13 @@ Verified with `scripts/verify_gpu.sh` (`RESULT: PASS (exit=0)`):
 
 | Target | Mode | Status | Notes |
 |---|---|---|---|
-| NVIDIA Tesla T4 (CUDA 13.0) | Rust CUDA tests, Python CUDA wheel, `memcheck` | Tested | `e297692` (`scripts/verify_gpu.sh`, `2026-12-23T19:56:11Z`); see [GPU Verification](#gpu-verification) |
-| Linux x86_64 (GitHub Actions) | CPU-only (`CURUST_ENABLE_CUDA=OFF`) | Tested | `fmt`, `clippy -D warnings`, `cargo test`, CMake + CTest, `cargo-deny`, `dependency-review` |
-| Linux x86_64 (GitHub Actions) | Python wheel (CPU-only) | Tested | `pip install .`, `pytest crates/python/tests -v`, `examples/python_hybrid_ops.py` |
+| NVIDIA Tesla T4 (CUDA 13.0) | Rust CUDA tests, Python CUDA wheel, `memcheck` | Tested | `e297692` (`scripts/verify_gpu.sh`, `2026-12-23T19:56:11Z`); see [GPU Verification](https://github.com/hasheramin5-cyber/CuRust#gpu-verification) |
+| Linux x86_64 (GitHub Actions) | CPU-only (`CURUST_ENABLE_CUDA=OFF`) | Tested | `fmt`, `clippy -D warnings`, `cargo test`, `cargo package`, CMake + CTest, `cargo-deny`, `dependency-review` |
+| Linux x86_64 (GitHub Actions) | Python wheel & sdist (CPU-only) | Tested | `maturin sdist`/`build`, clean venv installs, `pytest crates/python/tests -v`, `examples/python_hybrid_ops.py` |
 | Linux x86_64 (GitHub Actions) | CMake ASan + UBSan | Tested | `curust_bridge_tests` under AddressSanitizer and UndefinedBehaviorSanitizer |
 | Linux x86_64 (GitHub Actions) | Miri (CPU crates) | Tested | `curust-core`, `curust-cpu-backend`, `curust-cuda-backend --lib` |
-| Linux x86_64 (GitHub Actions) | CUDA 12.4 compile-only (`SM 75;80;86;89`) | Tested (compile-only) | `nvcc` build, `ctest`, `clippy`, `cargo test --no-run`; no GPU runtime |
-| Windows x86_64 (MSVC 2022) | CPU-only (`CURUST_ENABLE_CUDA=OFF`) | Tested | `fmt`, `clippy`, `cargo test`, examples, CPU wheel + `pytest`, CMake + CTest, Criterion CPU benches |
+| Linux x86_64 (GitHub Actions) | CUDA 12.4 compile-only (`SM 75;80;86;89`) | Tested (compile-only) | `nvcc` build (incl. packaged `.crate` & `sdist`), `ctest`, `clippy`, `cargo test --no-run`; no GPU runtime |
+| Windows x86_64 (MSVC 2022) | CPU-only (`CURUST_ENABLE_CUDA=OFF`) | Tested | `fmt`, `clippy`, `cargo test`, examples, CPU wheel + sdist + `pytest`, CMake + CTest, Criterion CPU benches |
 | `racecheck` / `initcheck` / `synccheck` | GPU sanitizers | Untested | Not yet run on GPU hardware |
 | Multi-GPU (`>= 2` GPUs) | Cross-device mismatch test | Untested | Skipped on single-GPU Tesla T4 |
 | GPU benchmarks & stream overlap (`nsys`) | Profiling | Untested | Hardware overlap unmeasured |
@@ -229,7 +222,7 @@ Verified with `scripts/verify_gpu.sh` (`RESULT: PASS (exit=0)`):
 - **`Cpu`**: always uses `CpuBackend`.
 - **`Cuda`**: requires `CudaBackend`; returns `CuRustError::BackendUnavailable` if unavailable.
 
-Across ABI v2 (`curust_ffi.h`), Rust wraps opaque native handles with `Drop` cleanup, executes work via `StreamPool` and `DeviceBufferPool`, and transfers ownership of pinned/device buffers into `PendingTransfer<T>` for async copies. All C++ exceptions are caught and mapped to raw `i32` status codes converted via `CurustStatus::try_from`. See [docs/architecture.md](docs/architecture.md), [docs/ffi.md](docs/ffi.md), and [docs/memory-model.md](docs/memory-model.md).
+Across ABI v2 (`curust_ffi.h`), Rust wraps opaque native handles with `Drop` cleanup, executes work via `StreamPool` and `DeviceBufferPool`, and transfers ownership of pinned/device buffers into `PendingTransfer<T>` for async copies. All C++ exceptions are caught and mapped to raw `i32` status codes converted via `CurustStatus::try_from`. See [docs/architecture.md](https://github.com/hasheramin5-cyber/CuRust/blob/main/docs/architecture.md), [docs/ffi.md](https://github.com/hasheramin5-cyber/CuRust/blob/main/docs/ffi.md), and [docs/memory-model.md](https://github.com/hasheramin5-cyber/CuRust/blob/main/docs/memory-model.md).
 
 ## Testing Instructions
 
@@ -246,7 +239,7 @@ For full GPU verification (tests, examples, CUDA Python wheel, `pytest`, and `me
 cargo bench -p curust-sdk
 ```
 
-`benches/compute_bench.rs` separates CPU baselines from GPU-gated CUDA phases. See [docs/performance.md](docs/performance.md), [docs/benchmarks/baseline.md](docs/benchmarks/baseline.md), and [docs/benchmarks/phase6.md](docs/benchmarks/phase6.md) for methodology and raw CPU results.
+`crates/sdk/benches/compute_bench.rs` separates CPU baselines from GPU-gated CUDA phases. See [docs/performance.md](https://github.com/hasheramin5-cyber/CuRust/blob/main/docs/performance.md), [docs/benchmarks/baseline.md](https://github.com/hasheramin5-cyber/CuRust/blob/main/docs/benchmarks/baseline.md), and [docs/benchmarks/phase6.md](https://github.com/hasheramin5-cyber/CuRust/blob/main/docs/benchmarks/phase6.md) for methodology and raw CPU results.
 
 ## Configuration and Environment Variables
 
@@ -262,16 +255,16 @@ cargo bench -p curust-sdk
 
 - Compute kernels support `f32`, `f64`, `i32`, and `i64` only; custom `DeviceCopy` types support allocation and copy (Rust API).
 - Elementwise tensor operations support up to rank 8 with identical shapes (no broadcasting).
-- Not published to PyPI or crates.io.
-- See [GPU Verification](#gpu-verification) for the exact list of unverified GPU sanitizers, profiling, multi-GPU, and platform items.
+- Not published to PyPI or crates.io yet.
+- See [GPU Verification](https://github.com/hasheramin5-cyber/CuRust#gpu-verification) for the exact list of unverified GPU sanitizers, profiling, multi-GPU, and platform items.
 
 ## Contributing
 
-Contributions are welcome with or without an NVIDIA GPU. See [CONTRIBUTING.md](CONTRIBUTING.md) and [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md).
+Contributions are welcome with or without an NVIDIA GPU. See [CONTRIBUTING.md](https://github.com/hasheramin5-cyber/CuRust/blob/main/CONTRIBUTING.md) and [CODE_OF_CONDUCT.md](https://github.com/hasheramin5-cyber/CuRust/blob/main/CODE_OF_CONDUCT.md).
 
 ## License
 
-CuRust is licensed under the [MIT License](LICENSE).
+CuRust is licensed under the [MIT License](https://github.com/hasheramin5-cyber/CuRust/blob/main/LICENSE).
 
 ## Acknowledgements
 

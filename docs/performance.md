@@ -4,7 +4,7 @@ This document describes CuRust's kernel baseline design, benchmarking methodolog
 
 ## Kernel Design
 
-The kernels in `native/cuda/kernels/vector_ops.cu` are explicitly instantiated for `float`, `double`, `int32_t`, and `int64_t`:
+The kernels in `crates/cuda-backend/native/cuda/kernels/vector_ops.cu` are explicitly instantiated for `float`, `double`, `int32_t`, and `int64_t`:
 
 - **Coalesced Global Memory Access**: Adjacent threads (`threadIdx.x`) access contiguous elements (`idx = blockIdx.x * blockDim.x + threadIdx.x`).
 - **Grid-Stride Loops**: Kernels iterate with stride `blockDim.x * gridDim.x`, supporting arbitrary vector lengths without exceeding hardware grid limits.
@@ -13,7 +13,7 @@ The kernels in `native/cuda/kernels/vector_ops.cu` are explicitly instantiated f
 
 ## Separated Benchmark Phases
 
-`benches/compute_bench.rs` uses Criterion (`1_024`, `65_536`, and `1_048_576` elements) to isolate each cost component rather than conflating setup, PCIe transfer, and compute:
+`crates/sdk/benches/compute_bench.rs` uses Criterion (`1_024`, `65_536`, and `1_048_576` elements) to isolate each cost component rather than conflating setup, PCIe transfer, and compute:
 
 1. **CPU `f32` Baseline**: `cpu_compute/axpy` and `cpu_compute/vector_add`
 2. **CPU Typed & Strided**: `cpu_typed_compute` (`f64`, `i32`, `i64` for `1_024`, `65_536`) and `cpu_strided_tensor/tensor_add_transposed_256x256_f32`

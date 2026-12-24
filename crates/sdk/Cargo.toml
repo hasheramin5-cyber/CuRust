@@ -4,6 +4,10 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
+homepage.workspace = true
+readme.workspace = true
+keywords.workspace = true
+categories.workspace = true
 authors.workspace = true
 description = "CuRust public SDK for hybrid Rust/CUDA high-performance execution."
 
@@ -16,23 +20,6 @@ curust-cuda-backend = { workspace = true }
 bytemuck = { workspace = true }
 criterion = { workspace = true }
 
-[[test]]
-name = "hybrid_execution"
-path = "../../tests/integration/hybrid_execution.rs"
-
-[[test]]
-name = "cpu_gpu_parity"
-path = "../../tests/correctness/cpu_gpu_parity.rs"
-
 [[bench]]
 name = "compute_bench"
-path = "../../benches/compute_bench.rs"
 harness = false
-
-[[example]]
-name = "hybrid_vector_ops"
-path = "../../examples/hybrid_vector_ops.rs"
-
-[[example]]
-name = "typed_strided_tensors"
-path = "../../examples/typed_strided_tensors.rs"
