@@ -1,4 +1,4 @@
-name: Release Python (PyPI Trusted Publishing)
+name: Release (PyPI & crates.io Trusted Publishing)
 
 on:
   workflow_dispatch:
@@ -12,6 +12,7 @@ on:
           - dry-run
           - testpypi
           - pypi
+          - crates-io
 
 permissions:
   contents: read
@@ -23,6 +24,7 @@ env:
 jobs:
   build-sdist:
     name: Build Source Distribution (sdist)
+    if: github.event.inputs.target != 'crates-io'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -47,6 +49,7 @@ jobs:
 
   build-linux-wheels:
     name: Build CPU-Only Wheels (Linux x86_64 manylinux)
+    if: github.event.inputs.target != 'crates-io'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -65,6 +68,7 @@ jobs:
 
   build-windows-wheels:
     name: Build CPU-Only Wheel (Windows x86_64, py${{ matrix.python-version }})
+    if: github.event.inputs.target != 'crates-io'
     runs-on: windows-latest
     strategy:
       fail-fast: false
@@ -86,7 +90,7 @@ jobs:
           python -m pip install --upgrade pip numpy pytest
           $whl = (Get-ChildItem dist\*.whl | Select-Object -First 1).FullName
           python -m pip install --force-reinstall $whl
-          python -c "import curust; assert curust.__version__ == '0.8.1'; assert not curust.is_cuda_available()"
+          python -c "import re, curust; m = re.search(r'^version\s*=\s*\"([^\"]+)\"', open('Cargo.toml').read(), re.M); assert m; assert curust.__version__ == m.group(1), (curust.__version__, m.group(1)); assert not curust.is_cuda_available()"
           python -m pytest crates/python/tests -q
       - uses: actions/upload-artifact@v4
         with:
@@ -96,6 +100,7 @@ jobs:
   test-linux-artifacts:
     name: Verify Linux Manylinux Wheel (py${{ matrix.python-version }})
     needs: [build-sdist, build-linux-wheels]
+    if: github.event.inputs.target != 'crates-io'
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -124,7 +129,7 @@ jobs:
           python -m venv /tmp/venv-test-whl
           /tmp/venv-test-whl/bin/pip install --upgrade pip numpy pytest
           /tmp/venv-test-whl/bin/pip install dist/curust-*-${{ matrix.tag }}-${{ matrix.tag }}-*linux*.whl
-          (cd /tmp && /tmp/venv-test-whl/bin/python -c "import curust; print(curust.__version__); assert curust.__version__ == '0.8.1'; assert not curust.is_cuda_available()")
+          (cd /tmp && /tmp/venv-test-whl/bin/python -c "import re, curust; m = re.search(r'^version\s*=\s*\"([^\"]+)\"', open('${GITHUB_WORKSPACE}/Cargo.toml').read(), re.M); assert m; print(curust.__version__); assert curust.__version__ == m.group(1), (curust.__version__, m.group(1)); assert not curust.is_cuda_available()")
           /tmp/venv-test-whl/bin/python -m pytest crates/python/tests -v
 
   publish-testpypi:
@@ -170,3 +175,41 @@ jobs:
         run: ls -lh dist/
       - name: Publish to PyPI via Trusted Publishing
         uses: pypa/gh-action-pypi-publish@release/v1
+
+  package-crates:
+    name: Package Publishable Crates (crates.io)
+    if: github.event.inputs.target == 'dry-run' || github.event.inputs.target == 'crates-io'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Package workspace crates (excluding curust-python)
+        run: cargo package --workspace --exclude curust-python --locked
+
+  publish-crates-io:
+    name: Publish to crates.io (OIDC)
+    needs: [package-crates]
+    if: github.event.inputs.target == 'crates-io'
+    runs-on: ubuntu-latest
+    environment:
+      name: crates-io
+      url: https://crates.io/crates/curust-sdk
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Authenticate with crates.io
+        uses: rust-lang/crates-io-auth-action@v1
+        id: auth
+      - name: Publish crates in dependency order
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
+        run: |
+          cargo publish --locked -p curust-core
+          sleep 20
+          cargo publish --locked -p curust-cpu-backend
+          cargo publish --locked -p curust-cuda-backend
+          sleep 20
+          cargo publish --locked -p curust-sdk

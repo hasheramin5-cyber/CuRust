@@ -4,6 +4,50 @@ All notable changes to CuRust are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.8.1] - 2026-12-24
+
+First published release on **PyPI** (`curust`) and **crates.io** (`curust-core`, `curust-cpu-backend`, `curust-cuda-backend`, `curust-sdk`). Packaging and release-automation release only — no new features, dtypes, kernels, or API changes.
+
+### Added
+- `.github/workflows/release.yml` (PR #33, PR #34): OIDC Trusted Publishing workflow for **TestPyPI**, **PyPI**, and **crates.io** (`dry-run`, `testpypi`, `pypi`, `crates-io`), using protected GitHub environments (`testpypi`, `pypi`, `crates-io`) that require manual approval.
+- Prebuilt CPU-only Python wheels for **Linux x86_64 (`manylinux_2_28`)** and **Windows x86_64** across **CPython `3.9`–`3.15`**, plus source distribution (`sdist`) for CUDA source builds (`CURUST_ENABLE_CUDA=ON CURUST_REQUIRE_CUDA=1 pip install curust --no-binary curust`).
+- crates.io Trusted Publishing jobs (`package-crates` and `publish-crates-io` via `rust-lang/crates-io-auth-action@v1`) publishing in dependency order (`curust-core` -> `curust-cpu-backend`, `curust-cuda-backend` -> `curust-sdk`).
+- Expanded CI packaging checks (`.github/workflows/ci.yml`): `cargo package --workspace --exclude curust-python --locked`, unpacked `.crate` CPU-only & CUDA 12.4 compile-only builds, `CURUST_REQUIRE_CUDA=1` loud-failure check, clean `sdist` & wheel venv installs, and CUDA 12.4 `sdist` compile-only build.
+- Live PyPI & crates.io badges and install instructions in `README.md` and `site/index.html`.
+
+### Changed
+- **Self-contained crates (PR #32)**: moved `native/` into `crates/cuda-backend/native/` (standalone `crates/cuda-backend/native/CMakeLists.txt`; root `CMakeLists.txt` is a thin wrapper) and moved Rust tests, benches, and examples into `crates/sdk/{tests,benches,examples}/`.
+- Updated `crates/cuda-backend/build.rs` to build solely from `CARGO_MANIFEST_DIR/native`, pass `-DCURUST_REQUIRE_CUDA=ON`, and panic loudly if native libs or CUDA prerequisites are missing.
+- Added `version = "0.8.1"` beside `path` on internal workspace deps, added crates.io metadata (`homepage`, `readme`, `keywords`, `categories`) to the 4 publishable crates, set `publish = false` on `crates/python/Cargo.toml`, and switched `pyproject.toml` to `sdist-generator = "cargo"` with explicit includes for `CMakeLists.txt` and `crates/python/tests/test_*.py`.
+- Converted relative links in `README.md` to absolute GitHub URLs so they render properly on PyPI and crates.io.
+- Replaced hardcoded `'0.8.1'` Python version assertions in `.github/workflows/release.yml` with dynamic lookup from `Cargo.toml`.
+
+### Fixed
+- Documentation accuracy (PR #29, PR #30): replaced `"lock-free"` pool claims with `"thread-safe; the lock covers pool bookkeeping only"` and removed `"zero-dependency"` for `curust-cpu-backend`.
+
+### Verification Status
+- **GPU PASS — Kaggle 2× Tesla T4 (`b53595a713e1590e90554df4f592ee1c25cf421e`, `2026-12-24`)**:
+  - 2× NVIDIA Tesla T4 (driver `580.178.04`), CUDA `13.0`, Python `3.13.16`.
+  - `scripts/verify_gpu.sh`: `RESULT: PASS`; `memcheck` OK on `curust_cuda_backend`, `curust_sdk`, `cpu_gpu_parity`, and `hybrid_execution`. `cross_device_buffer_mismatch_is_rejected` ran with 2 GPUs and **passed for the first time**.
+  - `sdist` CUDA install (via `virtualenv`, since `python -m venv` failed at `ensurepip` on Kaggle): `curust 0.8.1`, CUDA available, `2` devices, `37` pytest passed, `python_hybrid_ops.py` on the `cuda` backend: `PASS`.
+- **PyPI (`https://pypi.org/project/curust/0.8.1/`, run `51591732051`)**:
+  - 15/15 files live (`curust-0.8.1.tar.gz` + 7 `manylinux_2_28_x86_64` wheels + 7 `win_amd64` wheels, `cp39`–`cp315`).
+  - `sdist` SHA-256 verified (`99ebd2fbdc51f2aa63d6a4a878d2191feadd1aaeebd1aaf299dcd4be22bbab24`), `52` files, root `CMakeLists.txt` + 9 `crates/cuda-backend/native/` files, zero `.pyc`.
+  - Clean venv TestPyPI (`51589791117`) and PyPI (`pip install curust`) installs passed (`curust 0.8.1`, `37 passed` in `pytest`, `examples/python_hybrid_ops.py` on CPU).
+- **crates.io (`curust-core`, `curust-cpu-backend`, `curust-cuda-backend`, `curust-sdk` `0.8.1`)**:
+  - Published by maintainer (`hasheramin5-cyber`); token revoked and `cargo logout` completed.
+  - Verified in a fresh external Cargo project depending only on `curust-sdk = "0.8.1"` (no `[patch.crates-io]` or `path` deps): `Cargo.lock` resolved all 4 crates from `registry+https://github.com/rust-lang/crates.io-index`; `axpy`, `vector_add`, `f64` `axpy_typed`, `i32` wrapping `vector_add_typed`, and transposed `tensor_add` passed (`CRATES_IO_VERIFY_OK`).
+  - Verified `CURUST_REQUIRE_CUDA=1` on crates.io-downloaded `curust-cuda-backend-0.8.1` panics loudly (exit `101`, missing `nvcc/CUDA_PATH`) instead of falling back to CPU stub.
+  - Known packaging warning: `serde`, `serde_core`, and `serde_derive` `1.0.229` in `Cargo.lock` are yanked (transitive dev-dependencies via `criterion`; not runtime dependencies of the published crates).
+- **Remaining unverified items**:
+  - `compute-sanitizer` `racecheck`, `initcheck`, and `synccheck`
+  - GPU Criterion benchmarks (`cuda_initialization`, `cuda_separated_phases`, `cuda_async_pinned`)
+  - Multi-GPU execution in general (only `cross_device_buffer_mismatch_is_rejected` has been verified on 2 GPUs)
+  - Multi-stream hardware overlap profiling (`nsys`)
+  - macOS CPU-only builds
+  - CUDA Toolkit `< 12.4`
+  - crates.io OIDC Trusted Publishing job (`release.yml`) will be exercised on the next release after Trusted Publisher entries are added on crates.io.
+
 ## [0.8.0] - 2026-12-24 (Final)
 
 Final wrap-up release under feature freeze (no new features, dtypes, kernels, or refactors). All native, `cuda-backend`, and Python binding source code matches the verified Tesla T4 GPU PASS commit `e297692`.

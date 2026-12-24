@@ -3,6 +3,8 @@
 **Bridging Rust's Safety with CUDA's Parallel Computing Power.**
 
 [![Release](https://img.shields.io/github/v/release/hasheramin5-cyber/CuRust?label=Release)](https://github.com/hasheramin5-cyber/CuRust/releases/latest)
+[![PyPI](https://img.shields.io/pypi/v/curust?label=PyPI)](https://pypi.org/project/curust/)
+[![crates.io](https://img.shields.io/crates/v/curust-sdk?label=crates.io)](https://crates.io/crates/curust-sdk)
 [![CI](https://github.com/hasheramin5-cyber/CuRust/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/hasheramin5-cyber/CuRust/actions/workflows/ci.yml)
 [![Rust](https://img.shields.io/badge/Rust-2021%20Edition-000000?logo=rust)](https://www.rust-lang.org/)
 [![PyO3](https://img.shields.io/badge/PyO3-0.29-DEA584?logo=rust)](https://github.com/hasheramin5-cyber/CuRust/blob/main/crates/python/Cargo.toml)
@@ -74,12 +76,41 @@ CuRust/
 
 ## Installation and Prerequisites
 
+**Rust (crates.io):**
+
+```bash
+cargo add curust-sdk
+```
+
+Or add to `Cargo.toml`:
+
+```toml
+[dependencies]
+curust-sdk = "0.8.1"
+```
+
+Published crates: [curust-core](https://crates.io/crates/curust-core), [curust-cpu-backend](https://crates.io/crates/curust-cpu-backend), [curust-cuda-backend](https://crates.io/crates/curust-cuda-backend), and [curust-sdk](https://crates.io/crates/curust-sdk). Set `CURUST_ENABLE_CUDA=OFF` for CPU-only builds, or `CURUST_REQUIRE_CUDA=1` to fail loudly if CMake/CUDA (`nvcc`) is unavailable.
+
+**Python (PyPI):**
+
+Prebuilt PyPI wheels (Linux x86_64 `manylinux_2_28` and Windows x86_64, CPython `3.9`–`3.15`) are **CPU-only**. For CUDA execution in Python, build from the PyPI `sdist`:
+
+```bash
+# CPU-only prebuilt wheel
+pip install curust
+
+# CUDA source build (requires CMake >= 3.20, CUDA Toolkit / nvcc, C++17 compiler)
+CURUST_ENABLE_CUDA=ON CURUST_REQUIRE_CUDA=1 pip install curust --no-binary curust
+```
+
+**From source:**
+
 ```bash
 git clone https://github.com/hasheramin5-cyber/CuRust.git
 cd CuRust
 ```
 
-On Windows, run Cargo and CMake commands from a Developer PowerShell or after calling `vcvars64.bat`. Packages are not published to PyPI or crates.io yet.
+On Windows, run Cargo and CMake commands from a Developer PowerShell or after calling `vcvars64.bat`.
 
 ## Build Instructions
 
@@ -141,16 +172,19 @@ cargo run -p curust-sdk --example typed_strided_tensors
 
 ## Python Bindings (`curust`)
 
-Optional bindings in `crates/python` (PyO3 `0.29` + `maturin`, CPython `>=3.9`). **Prebuilt wheels (Linux x86_64 `manylinux` and Windows x86_64) are CPU-only**; build from source for CUDA execution:
+Optional bindings in `crates/python` (PyO3 `0.29` + `maturin`, CPython `>=3.9`). **Prebuilt wheels (Linux x86_64 `manylinux_2_28` and Windows x86_64, CPython `3.9`–`3.15`) are CPU-only**; build from source for CUDA execution:
 
 ```bash
-# CUDA source build (once published to PyPI)
+# CPU-only prebuilt wheels (Linux x86_64 manylinux_2_28 & Windows x86_64, CPython 3.9–3.15)
+pip install curust
+
+# CUDA source build from PyPI sdist (requires CMake >= 3.20, CUDA Toolkit / nvcc, C++17 compiler)
 CURUST_ENABLE_CUDA=ON CURUST_REQUIRE_CUDA=1 pip install curust --no-binary curust
 
 # CPU-only from local checkout
 CURUST_ENABLE_CUDA=OFF pip install .
 
-# Opt-in CUDA from local checkout (requires CMake >= 3.20, CUDA Toolkit / nvcc, C++17 compiler)
+# Opt-in CUDA from local checkout
 CURUST_ENABLE_CUDA=ON CURUST_REQUIRE_CUDA=1 CURUST_CUDA_ARCHITECTURES="75;80;86;89" pip install .
 ```
 
@@ -257,7 +291,7 @@ cargo bench -p curust-sdk
 
 - Compute kernels support `f32`, `f64`, `i32`, and `i64` only; custom `DeviceCopy` types support allocation and copy (Rust API).
 - Elementwise tensor operations support up to rank 8 with identical shapes (no broadcasting).
-- Not published to PyPI or crates.io yet.
+- Prebuilt PyPI wheels are CPU-only (Linux x86_64 `manylinux_2_28` and Windows x86_64, CPython `3.9`–`3.15`); CUDA execution in Python requires building from the PyPI `sdist` (`--no-binary curust`) or local source.
 - See [GPU Verification](https://github.com/hasheramin5-cyber/CuRust#gpu-verification) for the exact list of unverified GPU sanitizers, profiling, multi-GPU, and platform items.
 
 ## Contributing
