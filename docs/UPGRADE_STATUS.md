@@ -13,7 +13,7 @@ Read this file first when resuming work.
 - GitHub CLI: `2.108.0` (authenticated as `hasheramin5-cyber`)
 - Python: `3.12.10`
 - CUDA Toolkit (`nvcc`) / NVIDIA driver (`nvidia-smi`): **Not installed on this machine**
-- **Current status**: **`0.8.1` packaging merged (`b53595a`), verified on Kaggle 2× Tesla T4 (`2026-12-24`); preparing PyPI then crates.io publishing**
+- **Current status**: **`v0.8.1` published to PyPI (`curust`) and crates.io (`curust-core`, `curust-cpu-backend`, `curust-cuda-backend`, `curust-sdk`); GitHub release `v0.8.1` (Latest)**
 
 ## GPU Hardware Verification (`scripts/verify_gpu.sh`)
 
@@ -66,7 +66,9 @@ Verified on commit `e297692` (`e2976920233eca72003e8f45566235722b3d388d`) on `20
 | Final 5 | Repository metadata | Done | Set description, Pages homepage URL, and topics (`rust`, `cuda`, `gpu-computing`, `python`, `pyo3`, `hpc`, `tensor`, `ffi`) via `gh repo edit`. | None. |
 | Final 6 | Packaging & final `v0.8.0` | Done (PR #27, `fb274d7`; released `v0.8.0` Final/Latest) | Fixed `pyproject.toml` (`sdist-generator = "git"`) so native C++/CUDA sources and `CMakeLists.txt` ship in sdist; bumped version to `0.8.0`; clean-dir sdist install + 37/37 `pytest` + CTest; published `v0.8.0` Final/Latest (`isPrerelease: false`). | Superseded by `0.8.1` publishing track below. |
 | Publish 1 | Self-contained `0.8.1` packaging & Kaggle 2× T4 gate | Done (PR #32, `b53595a`) | Moved `native/` into `crates/cuda-backend/native/` and Rust tests/benches/examples into `crates/sdk/`; hard `CURUST_REQUIRE_CUDA` failure; `sdist-generator = "cargo"` + explicit includes; absolute README links; 8/8 CI green (incl. packaged `.crate` & `sdist` CUDA compile-only); Kaggle 2× Tesla T4 PASS (`cross_device_buffer_mismatch_is_rejected` passed on 2 GPUs; `sdist` CUDA install via `virtualenv`, 37/37 `pytest`, `python_hybrid_ops.py` on `cuda`). | General multi-GPU execution remains unverified. |
-| Publish 2 | PyPI Trusted Publishing (`release.yml`) | In progress | Adding `.github/workflows/release.yml` (OIDC, `testpypi`/`pypi` environments requiring approval), CPU-only wheel notes, and `dry-run` artifact verification. | Configure Pending Publishers on TestPyPI/PyPI, run TestPyPI then PyPI. |
+| Publish 2 | PyPI Trusted Publishing (`release.yml`) | Done (PR #33 `f24b1fa`, PR #34 `9de160f`) | `dry-run` (`51589267069`), TestPyPI (`51589791117`, clean install + 37/37 `pytest`), and PyPI (`51591732051`, 15/15 files: `sdist` + Linux `manylinux_2_28_x86_64` & Windows `win_amd64` `cp39`–`cp315`, clean `pip install curust` + 37/37 `pytest` + `python_hybrid_ops.py`). | None. |
+| Publish 3 | crates.io `0.8.1` & Trusted Publishing workflow | Done | All 4 crates (`curust-core`, `curust-cpu-backend`, `curust-cuda-backend`, `curust-sdk` `0.8.1`) published manually and token revoked; fresh external project (`curust-sdk = "0.8.1"`) resolved all 4 from crates.io and passed `CRATES_IO_VERIFY_OK`; `CURUST_REQUIRE_CUDA=1` panicked (exit `101`); protected `crates-io` GitHub environment created and added to `release.yml`. | Owner adds 4 Trusted Publisher entries on crates.io; OIDC job exercised on next release. |
+| Publish 4 | Docs, badges, site, CHANGELOG, and `v0.8.1` Latest release | Done | Updated `README.md` (PyPI & crates.io badges + live install commands), `site/index.html`, `CHANGELOG.md` (`[0.8.1]`), `AGENTS.md`, and `docs/UPGRADE_STATUS.md`; merged via PR with 8/8 CI green; verified GitHub Pages updated; published GitHub release `v0.8.1` as Latest. | None. |
 
 ## Baseline Results Reference
 
