@@ -5,7 +5,7 @@ Describe the change and why it is needed.
 ## Scope
 
 - [ ] Rust (`crates/`)
-- [ ] Native C++/CUDA (`native/`)
+- [ ] Native C++/CUDA (`crates/cuda-backend/native/`)
 - [ ] Build / CI (`CMakeLists.txt`, `build.rs`, `.github/`)
 - [ ] Documentation / Tests
 

@@ -5,6 +5,7 @@ edition.workspace = true
 license.workspace = true
 repository.workspace = true
 authors.workspace = true
+publish = false
 description = "Python bindings (PyO3 + maturin) for CuRust."
 
 [lib]

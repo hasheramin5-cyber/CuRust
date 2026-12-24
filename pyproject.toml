@@ -5,11 +5,37 @@ build-backend = "maturin"
 [project]
 name = "curust"
 dynamic = ["version"]
-description = "Hybrid Rust and CUDA compute library with NumPy buffer protocol interoperability."
+description = "Hybrid Rust and NVIDIA CUDA compute library with NumPy buffer protocol interop (prebuilt wheels are CPU-only; build from source for CUDA)."
 readme = "README.md"
 license = { file = "LICENSE" }
 requires-python = ">=3.9"
 authors = [{ name = "CuRust Contributors" }]
+keywords = ["cuda", "gpu", "rust", "pyo3", "tensor", "hpc"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Developers",
+    "Intended Audience :: Science/Research",
+    "License :: OSI Approved :: MIT License",
+    "Operating System :: POSIX :: Linux",
+    "Operating System :: Microsoft :: Windows",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.9",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Rust",
+    "Programming Language :: C++",
+    "Topic :: Scientific/Engineering",
+    "Topic :: Software Development :: Libraries",
+]
+
+[project.urls]
+Homepage = "https://hasheramin5-cyber.github.io/CuRust/"
+Repository = "https://github.com/hasheramin5-cyber/CuRust"
+Documentation = "https://github.com/hasheramin5-cyber/CuRust#readme"
+Issues = "https://github.com/hasheramin5-cyber/CuRust/issues"
+Changelog = "https://github.com/hasheramin5-cyber/CuRust/blob/main/CHANGELOG.md"
 
 [project.optional-dependencies]
 dev = ["numpy>=1.24", "pytest>=7.0"]

@@ -1,6 +1,6 @@
 # CuRust FFI & Ownership Contract (ABI v2)
 
-The FFI boundary between `curust-cuda-backend` (`crates/cuda-backend/src/ffi.rs`) and the C++ bridge (`native/bridge/include/curust_ffi.h`) enforces strict single-ownership, exception containment, and verified cross-language layouts.
+The FFI boundary between `curust-cuda-backend` (`crates/cuda-backend/src/ffi.rs`) and the C++ bridge (`crates/cuda-backend/native/bridge/include/curust_ffi.h`) enforces strict single-ownership, exception containment, and verified cross-language layouts.
 
 ## Ownership Rules
 

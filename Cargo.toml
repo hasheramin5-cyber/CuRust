@@ -9,17 +9,21 @@ members = [
 ]
 
 [workspace.package]
-version = "0.8.0"
+version = "0.8.1"
 edition = "2021"
 license = "MIT"
 repository = "https://github.com/hasheramin5-cyber/CuRust"
+homepage = "https://hasheramin5-cyber.github.io/CuRust/"
+readme = "README.md"
+keywords = ["cuda", "gpu", "hpc", "tensor", "ffi"]
+categories = ["hardware-support", "science", "concurrency"]
 authors = ["CuRust Contributors"]
 
 [workspace.dependencies]
-curust-core = { path = "crates/core" }
-curust-cpu-backend = { path = "crates/cpu-backend" }
-curust-cuda-backend = { path = "crates/cuda-backend" }
-curust-sdk = { path = "crates/sdk" }
+curust-core = { version = "0.8.1", path = "crates/core" }
+curust-cpu-backend = { version = "0.8.1", path = "crates/cpu-backend" }
+curust-cuda-backend = { version = "0.8.1", path = "crates/cuda-backend" }
+curust-sdk = { version = "0.8.1", path = "crates/sdk" }
 bytemuck = { version = "1", features = ["derive"] }
 criterion = "0.8"
 pyo3 = "0.29"

@@ -22,7 +22,7 @@ reviews:
            - `downstream users`
         3. **Coding-Agent Prompt**: a short, copy-pasteable prompt block describing concrete fixes and verification commands to hand to a coding agent (or `None — ready to merge.` if the verdict is `MERGE`).
         State clearly that this review is advisory only; required GitHub Actions CI checks are the merge gate.
-    - path: "native/**"
+    - path: "crates/cuda-backend/native/**"
       instructions: |
         Check that all `extern "C"` entry points catch C++ exceptions (`catch (...)` returning `CURUST_STATUS_INTERNAL_EXCEPTION`), keep `curust_ffi.h` ABI v2 layouts and `static_assert`s aligned with `crates/cuda-backend/src/ffi.rs`, preserve CPU-only stub builds (`CURUST_ENABLE_CUDA=OFF`), and remind the author that CI has no GPU so `scripts/verify_gpu.sh` is required before merging.
     - path: "crates/cuda-backend/**"

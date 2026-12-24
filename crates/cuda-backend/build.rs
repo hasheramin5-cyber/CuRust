@@ -54,6 +54,10 @@ fn find_cuda_lib_dir() -> Option<PathBuf> {
     None
 }
 
+fn static_lib_exists(dir: &Path, name: &str) -> bool {
+    dir.join(format!("lib{name}.a")).exists() || dir.join(format!("{name}.lib")).exists()
+}
+
 fn main() {
     println!("cargo::rustc-check-cfg=cfg(curust_has_native_bridge)");
     println!("cargo::rustc-check-cfg=cfg(curust_has_cuda)");
@@ -65,53 +69,20 @@ fn main() {
     println!("cargo:rerun-if-env-changed=CUDAToolkit_ROOT");
 
     let manifest_dir = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap());
-    let repo_root = manifest_dir
-        .parent()
-        .and_then(Path::parent)
-        .expect("crates/cuda-backend must reside two levels below repo root");
+    let native_dir = manifest_dir.join("native");
 
-    println!(
-        "cargo:rerun-if-changed={}",
-        repo_root.join("CMakeLists.txt").display()
-    );
-    println!(
-        "cargo:rerun-if-changed={}",
-        repo_root.join("native/bridge/CMakeLists.txt").display()
-    );
-    println!(
-        "cargo:rerun-if-changed={}",
-        repo_root
-            .join("native/bridge/include/curust_ffi.h")
-            .display()
-    );
-    println!(
-        "cargo:rerun-if-changed={}",
-        repo_root
-            .join("native/bridge/src/curust_bridge_internal.h")
-            .display()
-    );
-    println!(
-        "cargo:rerun-if-changed={}",
-        repo_root
-            .join("native/bridge/src/curust_bridge.cpp")
-            .display()
-    );
-    println!(
-        "cargo:rerun-if-changed={}",
-        repo_root.join("native/cuda/CMakeLists.txt").display()
-    );
-    println!(
-        "cargo:rerun-if-changed={}",
-        repo_root
-            .join("native/cuda/include/curust_kernels.cuh")
-            .display()
-    );
-    println!(
-        "cargo:rerun-if-changed={}",
-        repo_root
-            .join("native/cuda/kernels/vector_ops.cu")
-            .display()
-    );
+    for rel in [
+        "CMakeLists.txt",
+        "bridge/CMakeLists.txt",
+        "bridge/include/curust_ffi.h",
+        "bridge/src/curust_bridge_internal.h",
+        "bridge/src/curust_bridge.cpp",
+        "cuda/CMakeLists.txt",
+        "cuda/include/curust_kernels.cuh",
+        "cuda/kernels/vector_ops.cu",
+    ] {
+        println!("cargo:rerun-if-changed={}", native_dir.join(rel).display());
+    }
 
     let require_cuda =
         env_flag_enabled("CURUST_REQUIRE_CUDA") || env::var("CARGO_FEATURE_CUDA").is_ok();
@@ -121,6 +92,14 @@ fn main() {
         }
         println!("cargo:warning=CuRust: CUDA disabled via CURUST_ENABLE_CUDA; building in CPU-only mode.");
         return;
+    }
+
+    let native_cmake = native_dir.join("CMakeLists.txt");
+    if !native_cmake.exists() {
+        panic!(
+            "CuRust native CMake project is missing at {}. Packaged crate is incomplete.",
+            native_cmake.display()
+        );
     }
 
     let has_cmake = command_exists("cmake");
@@ -155,10 +134,11 @@ fn main() {
     let mut cmake_cfg = Command::new("cmake");
     cmake_cfg
         .arg("-S")
-        .arg(repo_root)
+        .arg(&native_dir)
         .arg("-B")
         .arg(&build_dir)
         .arg("-DCURUST_ENABLE_CUDA=ON")
+        .arg("-DCURUST_REQUIRE_CUDA=ON")
         .arg("-DCURUST_BUILD_TESTS=OFF")
         .arg("-DCMAKE_BUILD_TYPE=Release");
 
@@ -187,15 +167,31 @@ fn main() {
         panic!("CMake build failed for CuRust native bridge.");
     }
 
-    for sub in [
-        build_dir.join("native").join("bridge"),
-        build_dir.join("native").join("bridge").join("Release"),
-        build_dir.join("native").join("cuda"),
-        build_dir.join("native").join("cuda").join("Release"),
-    ] {
+    let search_dirs = [
+        build_dir.join("bridge"),
+        build_dir.join("bridge").join("Release"),
+        build_dir.join("cuda"),
+        build_dir.join("cuda").join("Release"),
+    ];
+    let mut found_bridge = false;
+    let mut found_kernels = false;
+    for sub in &search_dirs {
         if sub.exists() {
             println!("cargo:rustc-link-search=native={}", sub.display());
+            if static_lib_exists(sub, "curust_bridge") {
+                found_bridge = true;
+            }
+            if static_lib_exists(sub, "curust_cuda_kernels") {
+                found_kernels = true;
+            }
         }
+    }
+
+    if !found_bridge || !found_kernels {
+        panic!(
+            "CMake build did not produce expected static libraries under {} (curust_bridge={found_bridge}, curust_cuda_kernels={found_kernels}).",
+            build_dir.display()
+        );
     }
 
     if let Some(cuda_lib) = find_cuda_lib_dir() {
