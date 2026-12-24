@@ -50,12 +50,12 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - name: Build manylinux wheels (CPython 3.9–3.13)
+      - name: Build manylinux wheels (CPython 3.9–3.15)
         uses: PyO3/maturin-action@v1
         with:
           target: x86_64
-          manylinux: auto
-          args: --release --out dist -i python3.9 python3.10 python3.11 python3.12 python3.13
+          manylinux: 2_28
+          args: --release --out dist -i python3.9 python3.10 python3.11 python3.12 python3.13 python3.14 python3.15
       - name: List built wheels
         run: ls -lh dist/
       - uses: actions/upload-artifact@v4
@@ -69,7 +69,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        python-version: ["3.9", "3.10", "3.11", "3.12", "3.13"]
+        python-version: ["3.9", "3.10", "3.11", "3.12", "3.13", "3.14", "3.15"]
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v5
@@ -94,14 +94,24 @@ jobs:
           path: dist/*
 
   test-linux-artifacts:
-    name: Verify Linux Manylinux Wheel & sdist
+    name: Verify Linux Manylinux Wheel (py${{ matrix.python-version }})
     needs: [build-sdist, build-linux-wheels]
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - python-version: "3.12"
+            tag: "cp312"
+          - python-version: "3.14"
+            tag: "cp314"
+          - python-version: "3.15"
+            tag: "cp315"
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v5
         with:
-          python-version: "3.12"
+          python-version: ${{ matrix.python-version }}
       - uses: actions/download-artifact@v4
         with:
           pattern: dist-*
@@ -109,11 +119,11 @@ jobs:
           path: dist
       - name: Inspect downloaded artifacts
         run: ls -lh dist/
-      - name: Install and test manylinux cp312 wheel in clean venv
+      - name: Install and test manylinux ${{ matrix.tag }} wheel in clean venv
         run: |
           python -m venv /tmp/venv-test-whl
           /tmp/venv-test-whl/bin/pip install --upgrade pip numpy pytest
-          /tmp/venv-test-whl/bin/pip install dist/curust-*-cp312-cp312-*linux*.whl
+          /tmp/venv-test-whl/bin/pip install dist/curust-*-${{ matrix.tag }}-${{ matrix.tag }}-*linux*.whl
           (cd /tmp && /tmp/venv-test-whl/bin/python -c "import curust; print(curust.__version__); assert curust.__version__ == '0.8.1'; assert not curust.is_cuda_available()")
           /tmp/venv-test-whl/bin/python -m pytest crates/python/tests -v
 
