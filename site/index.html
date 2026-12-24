@@ -156,7 +156,7 @@
       <p>CuRust separates public Rust APIs, backend-independent contracts, CPU fallback execution, FFI bindings, C++ resource management, and CUDA kernels into distinct layers:</p>
       <ul>
         <li><code>curust-core</code>: <code>ComputeBackend</code>, <code>DType</code>, sealed <code>NumericElement</code> (<code>f32</code>, <code>f64</code>, <code>i32</code>, <code>i64</code>), <code>DeviceCopy</code> (<code>bytemuck::Pod + Zeroable</code>), <code>TypeLayout</code>, and N-D <code>TensorLayout</code>/<code>TensorView</code> types (up to rank 8).</li>
-        <li><code>curust-cpu-backend</code>: zero-dependency pure-Rust CPU implementation for builds without a GPU or CUDA toolkit.</li>
+        <li><code>curust-cpu-backend</code>: pure-Rust CPU implementation for builds without a GPU or CUDA toolkit.</li>
         <li><code>curust-cuda-backend</code>: safe RAII handles, thread-safe <code>StreamPool</code> and bucketed <code>DeviceBufferPool</code> (the lock covers pool bookkeeping only), and ownership-transfer <code>PendingTransfer&lt;T&gt;</code> for async pinned H2D/D2H copies.</li>
         <li><code>native/bridge</code> &amp; <code>native/cuda</code>: ABI v2 C interface, exception-contained C++17 bridge, checked size/bounds validation, and templated contiguous/strided CUDA kernels (<code>fma</code>/<code>fmaf</code>, unsigned wrapping integer math).</li>
         <li><code>curust-sdk</code> &amp; <code>curust-python</code>: unified <code>Executor</code> API in Rust and PyO3 <code>0.29</code> + <code>maturin</code> Python bindings with PEP 3118 zero-copy views and GIL release.</li>
