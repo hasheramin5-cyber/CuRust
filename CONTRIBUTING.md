@@ -8,7 +8,7 @@ CuRust is organized into four Rust workspace crates and two native layers:
 
 - `crates/core` (`curust-core`): Backend-independent traits, error types, `DType`, sealed `NumericElement`, `DeviceCopy`, `TypeLayout`, N-D `TensorLayout`/`HostTensor`/`TensorView`/`TensorViewMut`, `LaunchConfig`, and validation.
 - `crates/cpu-backend` (`curust-cpu-backend`): Pure-Rust CPU fallback implementation (`f32`/`f64`/`i32`/`i64` slices and strided tensors).
-- `crates/cuda-backend` (`curust-cuda-backend`): `build.rs` CMake orchestration, `#[repr(C)]` FFI bindings (ABI v2), lock-free `StreamPool` and `DeviceBufferPool` (`pool.rs`), and safe RAII wrappers (`CudaContext`, `CudaDeviceBuffer`, `DeviceBuffer<T>`, `PinnedBuffer<T>`, `PendingTransfer<T>`, `EventGuardedBuffer<T>`, `CudaStream`, `CudaEvent`, `CudaBackend`).
+- `crates/cuda-backend` (`curust-cuda-backend`): `build.rs` CMake orchestration, `#[repr(C)]` FFI bindings (ABI v2), thread-safe `StreamPool` and `DeviceBufferPool` (`pool.rs`, lock covers pool bookkeeping only), and safe RAII wrappers (`CudaContext`, `CudaDeviceBuffer`, `DeviceBuffer<T>`, `PinnedBuffer<T>`, `PendingTransfer<T>`, `EventGuardedBuffer<T>`, `CudaStream`, `CudaEvent`, `CudaBackend`).
 - `crates/sdk` (`curust-sdk`): Public `Executor` API and workspace integration/parity/benchmark/example wiring.
 - `crates/python` (`curust-python`): PyO3 + maturin Python bindings (`curust._curust`), PEP 3118 buffer protocol, GIL-released execution, type stubs, and `pytest` suite (`crates/python/tests/`).
 - `native/bridge`: C ABI header (`curust_ffi.h`, v2), C++ CUDA resource-management bridge (`curust_bridge.cpp`), and dependency-free CTest suite (`native/bridge/tests/bridge_tests.cpp`).

@@ -110,7 +110,7 @@ Final wrap-up release under feature freeze (no new features, dtypes, kernels, or
 
 ### Added
 - Standalone `curust_device_buffer_alloc`, `curust_stream_clear_error`, and stream-scoped copy/kernel C ABI entry points (`curust_stream_copy_{from,to}_host_bytes`, `curust_stream_launch_{axpy,vector_add}_typed` with explicit `len_elements` for pooled oversized buffers, and `curust_stream_launch_tensor_{axpy,add}`). Per-stream errors are cleared on every call; normal paths never invoke `cudaDeviceSynchronize()`.
-- Lock-free generic `ResourcePool` and `BucketedBufferPool` (`crates/cuda-backend/src/pool.rs`), with poisoned stream replacement outside the pool mutex, deadlock-free waiter wakeup on replacement failure, and bounded bucketed buffer reuse.
+- Thread-safe generic `ResourcePool` and `BucketedBufferPool` (`crates/cuda-backend/src/pool.rs`; the lock covers pool bookkeeping only), with poisoned stream replacement outside the pool mutex, deadlock-free waiter wakeup on replacement failure, and bounded bucketed buffer reuse.
 - `StreamPool`, `StreamLease` (automatic poisoning on `CudaRuntime` errors, `handoff`/`receive`), `EventGuardedBuffer<T>`, `DeviceBufferPool`, and `PooledDeviceBuffer<T>`.
 - Multi-threaded pool concurrency tests, stream-scoped CTest checks, and GPU-gated concurrent/handoff integration test.
 

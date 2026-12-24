@@ -27,7 +27,7 @@ Deep design and contract details live in [docs/architecture.md](docs/architectur
 - **CPU Fallback (`curust-cpu-backend`)**: Pure-Rust backend that builds and passes tests with no GPU or CUDA toolkit.
 - **ABI v2 C++ Bridge (`native/bridge`)**: Opaque handles, checked size/bounds validation, `std::unique_ptr` rollback, exception containment, and CTest tests (`curust_bridge_tests`).
 - **Typed & Strided Kernels (`native/cuda`)**: Templated contiguous and strided `axpy`/`vector_add` kernels for `float`, `double`, `int32_t`, and `int64_t` (unsigned wrapping int math, `fma`/`fmaf`).
-- **Pinned Memory & Pooling (`curust-cuda-backend`)**: Ownership-transfer `PendingTransfer<T>` for async pinned H2D/D2H, lock-free `StreamPool`, `EventGuardedBuffer<T>`, and bucketed `DeviceBufferPool`.
+- **Pinned Memory & Pooling (`curust-cuda-backend`)**: Ownership-transfer `PendingTransfer<T>` for async pinned H2D/D2H, thread-safe `StreamPool` and bucketed `DeviceBufferPool` (the lock covers pool bookkeeping only), and `EventGuardedBuffer<T>`.
 - **Benchmark Harness**: Criterion benchmarks separating CPU baselines from GPU-gated CUDA phases (`benches/compute_bench.rs`).
 
 ## Architecture
