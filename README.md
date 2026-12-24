@@ -141,13 +141,16 @@ cargo run -p curust-sdk --example typed_strided_tensors
 
 ## Python Bindings (`curust`)
 
-Optional bindings in `crates/python` (PyO3 `0.29` + `maturin`, CPython `>=3.9`). **Prebuilt wheels are CPU-only**; build from source with `CURUST_ENABLE_CUDA=ON CURUST_REQUIRE_CUDA=1` for CUDA execution:
+Optional bindings in `crates/python` (PyO3 `0.29` + `maturin`, CPython `>=3.9`). **Prebuilt wheels (Linux x86_64 `manylinux` and Windows x86_64) are CPU-only**; build from source for CUDA execution:
 
 ```bash
-# CPU-only from source
+# CUDA source build (once published to PyPI)
+CURUST_ENABLE_CUDA=ON CURUST_REQUIRE_CUDA=1 pip install curust --no-binary curust
+
+# CPU-only from local checkout
 CURUST_ENABLE_CUDA=OFF pip install .
 
-# Opt-in CUDA from source (requires CMake >= 3.20, CUDA Toolkit / nvcc, C++17 compiler)
+# Opt-in CUDA from local checkout (requires CMake >= 3.20, CUDA Toolkit / nvcc, C++17 compiler)
 CURUST_ENABLE_CUDA=ON CURUST_REQUIRE_CUDA=1 CURUST_CUDA_ARCHITECTURES="75;80;86;89" pip install .
 ```
 
@@ -184,23 +187,22 @@ Errors map to `curust.CuRustError` subclasses: `InvalidInputError`, `LengthMisma
 
 ## GPU Verification
 
-Verified with `scripts/verify_gpu.sh` (`RESULT: PASS (exit=0)`):
+Verified with `scripts/verify_gpu.sh` (`RESULT: PASS`):
 
-- **Date (UTC)**: `2026-12-23T19:56:11Z`
-- **Commit**: `e297692` (`e2976920233eca72003e8f45566235722b3d388d`)
-- **Hardware / Toolkit**: NVIDIA Tesla T4 (`15360 MiB`, driver `580.82.07`, SM `75`), CUDA `13.0`
-- **Toolchains**: `rustc 1.100.1`, `Python 3.13.18`
-- **Passed**:
-  - `CURUST_REQUIRE_CUDA=1 cargo test --workspace` (all unit, integration, parity, stress tests and 9 `compile_fail` doctests passed; `cross_device_buffer_mismatch_is_rejected` skipped on single-GPU host)
-  - Rust examples (`hybrid_vector_ops`, `typed_strided_tensors`) on `Cuda (Tesla T4)`
-  - CUDA-enabled Python wheel built and installed; `pytest crates/python/tests -v` (`37 passed`) and `examples/python_hybrid_ops.py` on `cuda (Tesla T4)`
-  - `compute-sanitizer --tool memcheck --leak-check full --report-api-errors no`: `0` errors, `0` leaks on `curust_cuda_backend`, `curust_sdk`, `cpu_gpu_parity`, and `hybrid_execution`
-- **Still unverified**: `compute-sanitizer` `racecheck`, `initcheck`, and `synccheck`; GPU Criterion benchmarks; multi-GPU (`>= 2` GPUs); multi-stream hardware overlap (`nsys`); macOS CPU-only builds; CUDA Toolkit `< 12.4`.
+- **Latest — Kaggle 2× Tesla T4 (`0.8.1` packaging, `b53595a`, `2026-12-24`)**:
+  - Hardware / Toolkit: 2× NVIDIA Tesla T4 (driver `580.178.04`), CUDA `13.0`, Python `3.13.16`.
+  - `scripts/verify_gpu.sh`: `RESULT: PASS`; `memcheck` OK on `curust_cuda_backend`, `curust_sdk`, `cpu_gpu_parity`, and `hybrid_execution`. `cross_device_buffer_mismatch_is_rejected` ran with 2 GPUs and passed.
+  - `sdist` CUDA install (using `virtualenv`, since `python -m venv` failed at `ensurepip` on Kaggle): `curust 0.8.1`, CUDA available, `2` devices, `37` pytest passed, `python_hybrid_ops.py` on the `cuda` backend: `PASS`.
+- **Prior — Single Tesla T4 (`v0.8.0`, `e297692`, `2026-12-23T19:56:11Z`)**:
+  - NVIDIA Tesla T4 (`15360 MiB`, driver `580.82.07`, SM `75`), CUDA `13.0`, `rustc 1.100.1`, `Python 3.13.18`.
+  - `CURUST_REQUIRE_CUDA=1 cargo test --workspace` (9 `compile_fail` doctests passed; `cross_device_buffer_mismatch_is_rejected` skipped on 1 GPU), Rust examples on `Cuda (Tesla T4)`, CUDA wheel + `37` pytest + `examples/python_hybrid_ops.py`, and `compute-sanitizer --tool memcheck --leak-check full --report-api-errors no` (`0` errors, `0` leaks on all 4 GPU binaries).
+- **Still unverified**: `compute-sanitizer` `racecheck`, `initcheck`, and `synccheck`; GPU Criterion benchmarks; multi-GPU execution in general (only `cross_device_buffer_mismatch_is_rejected` has been verified on 2 GPUs); multi-stream hardware overlap (`nsys`); macOS CPU-only builds; CUDA Toolkit `< 12.4`.
 
 ## Supported Hardware / CUDA / OS Matrix
 
 | Target | Mode | Status | Notes |
 |---|---|---|---|
+| Kaggle 2× Tesla T4 (CUDA 13.0) | `verify_gpu.sh`, `sdist` CUDA install, 2-GPU rejection test | Tested | `b53595a` (`2026-12-24`); `cross_device_buffer_mismatch_is_rejected` passed on 2 GPUs; see [GPU Verification](https://github.com/hasheramin5-cyber/CuRust#gpu-verification) |
 | NVIDIA Tesla T4 (CUDA 13.0) | Rust CUDA tests, Python CUDA wheel, `memcheck` | Tested | `e297692` (`scripts/verify_gpu.sh`, `2026-12-23T19:56:11Z`); see [GPU Verification](https://github.com/hasheramin5-cyber/CuRust#gpu-verification) |
 | Linux x86_64 (GitHub Actions) | CPU-only (`CURUST_ENABLE_CUDA=OFF`) | Tested | `fmt`, `clippy -D warnings`, `cargo test`, `cargo package`, CMake + CTest, `cargo-deny`, `dependency-review` |
 | Linux x86_64 (GitHub Actions) | Python wheel & sdist (CPU-only) | Tested | `maturin sdist`/`build`, clean venv installs, `pytest crates/python/tests -v`, `examples/python_hybrid_ops.py` |
@@ -209,7 +211,7 @@ Verified with `scripts/verify_gpu.sh` (`RESULT: PASS (exit=0)`):
 | Linux x86_64 (GitHub Actions) | CUDA 12.4 compile-only (`SM 75;80;86;89`) | Tested (compile-only) | `nvcc` build (incl. packaged `.crate` & `sdist`), `ctest`, `clippy`, `cargo test --no-run`; no GPU runtime |
 | Windows x86_64 (MSVC 2022) | CPU-only (`CURUST_ENABLE_CUDA=OFF`) | Tested | `fmt`, `clippy`, `cargo test`, examples, CPU wheel + sdist + `pytest`, CMake + CTest, Criterion CPU benches |
 | `racecheck` / `initcheck` / `synccheck` | GPU sanitizers | Untested | Not yet run on GPU hardware |
-| Multi-GPU (`>= 2` GPUs) | Cross-device mismatch test | Untested | Skipped on single-GPU Tesla T4 |
+| Multi-GPU execution (general) | Multi-device compute/transfers | Untested | Only `cross_device_buffer_mismatch_is_rejected` passed on 2 GPUs |
 | GPU benchmarks & stream overlap (`nsys`) | Profiling | Untested | Hardware overlap unmeasured |
 | macOS (CPU-only) | CPU-only stub build | Untested | Not exercised in CI |
 | CUDA Toolkit `< 12.4` | CUDA build | Untested | CI compiles against `nvidia/cuda:12.4.1-devel-ubuntu22.04` |

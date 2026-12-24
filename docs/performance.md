@@ -44,11 +44,18 @@ Do not claim GPU overlap without measuring it on target hardware using a profile
 
 ## GPU Hardware Verification Status
 
-Verified with `scripts/verify_gpu.sh` (`RESULT: PASS (exit=0)`) on `2026-12-23T19:56:11Z` at commit `e297692` (`e2976920233eca72003e8f45566235722b3d388d`):
+### Latest — Kaggle 2× Tesla T4 (`0.8.1` Packaging, `b53595a`, `2026-12-24`)
+
+- **Hardware / Toolkit**: 2× NVIDIA Tesla T4 (driver `580.178.04`), CUDA `13.0`, Python `3.13.16`.
+- **`scripts/verify_gpu.sh`**: `RESULT: PASS`; `memcheck` OK on `curust_cuda_backend`, `curust_sdk`, `cpu_gpu_parity`, and `hybrid_execution`. `cross_device_buffer_mismatch_is_rejected` ran with 2 GPUs and passed for the first time.
+- **`sdist` CUDA install** (via `virtualenv`, as `python -m venv` failed at `ensurepip` on Kaggle): `curust 0.8.1`, CUDA available, `2` devices, `37` pytest passed, `python_hybrid_ops.py` on the `cuda` backend: `PASS`.
+
+### Prior — Single Tesla T4 (`v0.8.0`, `e297692`, `2026-12-23T19:56:11Z`)
 
 - **Hardware / Toolchains**: NVIDIA Tesla T4 (`15360 MiB`, driver `580.82.07`, SM `75`), CUDA `13.0`, `rustc 1.100.1`, `Python 3.13.18`.
-- **Passed**: `CURUST_REQUIRE_CUDA=1 cargo test --workspace` (1 test skipped: `cross_device_buffer_mismatch_is_rejected`, requires 2 GPUs), Rust examples (`hybrid_vector_ops`, `typed_strided_tensors`) on `Cuda (Tesla T4)`, CUDA Python wheel + `pytest` (`37 passed`) + `examples/python_hybrid_ops.py` on `cuda (Tesla T4)`, and `compute-sanitizer --tool memcheck --leak-check full --report-api-errors no` (`0` errors, `0` leaks on `curust_cuda_backend`, `curust_sdk`, `cpu_gpu_parity`, and `hybrid_execution`).
-- **Still unverified**: `racecheck`, `initcheck`, `synccheck`, GPU Criterion benchmarks, multi-GPU (`>= 2` GPUs), multi-stream hardware overlap (`nsys`), macOS CPU-only builds, and CUDA Toolkit `< 12.4`.
+- **Passed**: `CURUST_REQUIRE_CUDA=1 cargo test --workspace` (1 test skipped: `cross_device_buffer_mismatch_is_rejected`, required 2 GPUs), Rust examples (`hybrid_vector_ops`, `typed_strided_tensors`) on `Cuda (Tesla T4)`, CUDA Python wheel + `pytest` (`37 passed`) + `examples/python_hybrid_ops.py` on `cuda (Tesla T4)`, and `compute-sanitizer --tool memcheck --leak-check full --report-api-errors no` (`0` errors, `0` leaks on `curust_cuda_backend`, `curust_sdk`, `cpu_gpu_parity`, and `hybrid_execution`).
+
+Still **unverified**: `racecheck`, `initcheck`, `synccheck`, GPU Criterion benchmarks, multi-GPU execution in general (only `cross_device_buffer_mismatch_is_rejected` passed on 2 GPUs), multi-stream hardware overlap (`nsys`), macOS CPU-only builds, and CUDA Toolkit `< 12.4`.
 
 ## Commands for Real NVIDIA GPU Verification
 

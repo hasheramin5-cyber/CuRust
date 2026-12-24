@@ -1,0 +1,162 @@
+name: Release Python (PyPI Trusted Publishing)
+
+on:
+  workflow_dispatch:
+    inputs:
+      target:
+        description: "Publish target (use dry-run to build & test without publishing)"
+        type: choice
+        required: true
+        default: dry-run
+        options:
+          - dry-run
+          - testpypi
+          - pypi
+
+permissions:
+  contents: read
+
+env:
+  CURUST_ENABLE_CUDA: "OFF"
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build-sdist:
+    name: Build Source Distribution (sdist)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Build sdist
+        uses: PyO3/maturin-action@v1
+        with:
+          command: sdist
+          args: --out dist
+      - name: Verify native CUDA/C++ sources inside sdist
+        run: |
+          tar -tzf dist/curust-*.tar.gz > /tmp/sdist_files.txt
+          grep -q "CMakeLists.txt" /tmp/sdist_files.txt
+          grep -q "crates/cuda-backend/native/CMakeLists.txt" /tmp/sdist_files.txt
+          grep -q "crates/cuda-backend/native/bridge/src/curust_bridge.cpp" /tmp/sdist_files.txt
+          grep -q "crates/cuda-backend/native/cuda/kernels/vector_ops.cu" /tmp/sdist_files.txt
+          grep -q "README.md" /tmp/sdist_files.txt
+          ls -lh dist/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist-sdist
+          path: dist/*
+
+  build-linux-wheels:
+    name: Build CPU-Only Wheels (Linux x86_64 manylinux)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Build manylinux wheels (CPython 3.9–3.13)
+        uses: PyO3/maturin-action@v1
+        with:
+          target: x86_64
+          manylinux: auto
+          args: --release --out dist -i python3.9 python3.10 python3.11 python3.12 python3.13
+      - name: List built wheels
+        run: ls -lh dist/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist-wheels-linux-x86_64
+          path: dist/*
+
+  build-windows-wheels:
+    name: Build CPU-Only Wheel (Windows x86_64, py${{ matrix.python-version }})
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.9", "3.10", "3.11", "3.12", "3.13"]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+          architecture: x64
+      - name: Build wheel
+        uses: PyO3/maturin-action@v1
+        with:
+          args: --release --out dist
+      - name: Test built wheel (CPU-only)
+        shell: pwsh
+        run: |
+          python -m pip install --upgrade pip numpy pytest
+          $whl = (Get-ChildItem dist\*.whl | Select-Object -First 1).FullName
+          python -m pip install --force-reinstall $whl
+          python -c "import curust; assert curust.__version__ == '0.8.1'; assert not curust.is_cuda_available()"
+          python -m pytest crates/python/tests -q
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist-wheels-windows-${{ matrix.python-version }}
+          path: dist/*
+
+  test-linux-artifacts:
+    name: Verify Linux Manylinux Wheel & sdist
+    needs: [build-sdist, build-linux-wheels]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: dist-*
+          merge-multiple: true
+          path: dist
+      - name: Inspect downloaded artifacts
+        run: ls -lh dist/
+      - name: Install and test manylinux cp312 wheel in clean venv
+        run: |
+          python -m venv /tmp/venv-test-whl
+          /tmp/venv-test-whl/bin/pip install --upgrade pip numpy pytest
+          /tmp/venv-test-whl/bin/pip install dist/curust-*-cp312-cp312-*linux*.whl
+          (cd /tmp && /tmp/venv-test-whl/bin/python -c "import curust; print(curust.__version__); assert curust.__version__ == '0.8.1'; assert not curust.is_cuda_available()")
+          /tmp/venv-test-whl/bin/python -m pytest crates/python/tests -v
+
+  publish-testpypi:
+    name: Publish to TestPyPI (OIDC)
+    needs: [build-sdist, build-linux-wheels, build-windows-wheels, test-linux-artifacts]
+    if: github.event.inputs.target == 'testpypi'
+    runs-on: ubuntu-latest
+    environment:
+      name: testpypi
+      url: https://test.pypi.org/p/curust
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: dist-*
+          merge-multiple: true
+          path: dist
+      - name: List artifacts to publish
+        run: ls -lh dist/
+      - name: Publish to TestPyPI via Trusted Publishing
+        uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          repository-url: https://test.pypi.org/legacy/
+
+  publish-pypi:
+    name: Publish to PyPI (OIDC)
+    needs: [build-sdist, build-linux-wheels, build-windows-wheels, test-linux-artifacts]
+    if: github.event.inputs.target == 'pypi'
+    runs-on: ubuntu-latest
+    environment:
+      name: pypi
+      url: https://pypi.org/p/curust
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: dist-*
+          merge-multiple: true
+          path: dist
+      - name: List artifacts to publish
+        run: ls -lh dist/
+      - name: Publish to PyPI via Trusted Publishing
+        uses: pypa/gh-action-pypi-publish@release/v1
