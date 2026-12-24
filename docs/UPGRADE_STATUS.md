@@ -13,28 +13,39 @@ Read this file first when resuming work.
 - GitHub CLI: `2.108.0` (authenticated as `hasheramin5-cyber`)
 - Python: `3.12.10`
 - CUDA Toolkit (`nvcc`) / NVIDIA driver (`nvidia-smi`): **Not installed on this machine**
-- **Final status**: **`v0.8.0 (Final)` released — GPU PASS verified on NVIDIA Tesla T4 (CUDA 13.0, commit `e297692`, identical native/binding code to `v0.8.0`)**
+- **Current status**: **`0.8.1` packaging merged (`b53595a`), verified on Kaggle 2× Tesla T4 (`2026-12-24`); preparing PyPI then crates.io publishing**
 
 ## GPU Hardware Verification (`scripts/verify_gpu.sh`)
+
+### Latest Run — Kaggle 2× Tesla T4 (`0.8.1` Packaging, `b53595a`)
+
+Verified on commit `b53595a713e1590e90554df4f592ee1c25cf421e` on `2026-12-24`:
+
+- **Hardware / Driver / Toolkit**: 2× NVIDIA Tesla T4 (driver `580.178.04`), CUDA `13.0`, Python `3.13.16`.
+- **`scripts/verify_gpu.sh`**: `RESULT: PASS`; `memcheck` OK on `curust_cuda_backend`, `curust_sdk`, `cpu_gpu_parity`, and `hybrid_execution`. `cross_device_buffer_mismatch_is_rejected` ran with 2 GPUs and **passed for the first time**.
+- **`sdist` CUDA install** (run separately using `virtualenv`, because `python -m venv` failed at `ensurepip` on Kaggle): `curust 0.8.1`, CUDA available, `2` devices, `37` pytest passed, `python_hybrid_ops.py` on the `cuda` backend: `PASS`.
+
+### Prior Run — Single Tesla T4 (`v0.8.0`, `e297692`)
 
 Verified on commit `e297692` (`e2976920233eca72003e8f45566235722b3d388d`) on `2026-12-23T19:56:11Z`:
 
 - **Result**: `PASS (exit=0)`
-- **Hardware / Driver**: NVIDIA Tesla T4 (`15360 MiB`, driver `580.82.07`, SM `75`)
-- **CUDA / Toolchains**: CUDA `13.0`, `rustc 1.100.1 (20ddd0171 2026-11-25)`, `Python 3.13.18`
-- **Rust tests**: `CURUST_REQUIRE_CUDA=1 cargo test --workspace` exited `0` (1 test skipped: `cross_device_buffer_mismatch_is_rejected`, requires 2 GPUs; 9 `compile_fail` doctests passed; `Stream pool 4-thread run elapsed=5.08322ms, buffer_pool_hits=57, misses=7, cached=7`).
+- **Hardware / Driver**: NVIDIA Tesla T4 (`15360 MiB`, driver `580.82.07`, SM `75`), CUDA `13.0`, `rustc 1.100.1 (20ddd0171 2026-11-25)`, `Python 3.13.18`.
+- **Rust tests**: `CURUST_REQUIRE_CUDA=1 cargo test --workspace` exited `0` (1 test skipped: `cross_device_buffer_mismatch_is_rejected`, required 2 GPUs; 9 `compile_fail` doctests passed; `Stream pool 4-thread run elapsed=5.08322ms, buffer_pool_hits=57, misses=7, cached=7`).
 - **Rust examples**: `hybrid_vector_ops` and `typed_strided_tensors` ran on `Cuda (Tesla T4)`.
 - **Python CUDA wheel**: `curust-0.7.1-cp313-cp313-linux_x86_64.whl` built and installed; `pytest crates/python/tests -v` (`37 passed in 0.53s`) and `examples/python_hybrid_ops.py` ran on `cuda (Tesla T4)`.
 - **`compute-sanitizer --tool memcheck --leak-check full --report-api-errors no`**: `0` errors, `0` leaks on `curust_cuda_backend`, `curust_sdk`, `cpu_gpu_parity`, and `hybrid_execution`.
-- **Remaining unverified items**:
-  - `compute-sanitizer --tool racecheck`
-  - `compute-sanitizer --tool initcheck`
-  - `compute-sanitizer --tool synccheck`
-  - GPU Criterion benchmarks (`cuda_initialization`, `cuda_separated_phases`, `cuda_async_pinned`)
-  - Multi-GPU tests (`cross_device_buffer_mismatch_is_rejected`, requires >= 2 GPUs)
-  - Multi-stream hardware overlap profiling (`nsys`)
-  - macOS CPU-only builds
-  - CUDA Toolkit `< 12.4`
+
+### Remaining Unverified Items
+
+- `compute-sanitizer --tool racecheck`
+- `compute-sanitizer --tool initcheck`
+- `compute-sanitizer --tool synccheck`
+- GPU Criterion benchmarks (`cuda_initialization`, `cuda_separated_phases`, `cuda_async_pinned`)
+- Multi-GPU execution in general (only the `cross_device_buffer_mismatch_is_rejected` rejection test has been verified on 2 GPUs)
+- Multi-stream hardware overlap profiling (`nsys`)
+- macOS CPU-only builds
+- CUDA Toolkit `< 12.4`
 
 ## Phase Tracker
 
@@ -46,14 +57,16 @@ Verified on commit `e297692` (`e2976920233eca72003e8f45566235722b3d388d`) on `20
 | 3 | Data types and tensors | Done (PR #7 & #8, `v0.3.0`) | `f32`/`f64`/`i32`/`i64` CPU & templated CUDA kernels, N-D `TensorLayout`/`HostTensor`/`TensorView`/`TensorViewMut`, overlap/bounds validation. | None. |
 | 4 | Pinned host memory | Done (PR #9 & #10, `v0.4.0`) | `PinnedBuffer<T>` ergonomics, async H2D/D2H C ABI, ownership-transfer `PendingTransfer<T>` + `TransferError<T>`, 6/6 `compile_fail` doctests, mock drop-order test. | None. |
 | 5 | Stream pool and concurrency | Done (PR #11, `v0.5.0`) | `ResourcePool` & `BucketedBufferPool`, `StreamPool`/`StreamLease`, `DeviceBufferPool`/`PooledDeviceBuffer`, `EventGuardedBuffer`, stream-scoped C ABI ops, thread-safe pooled `CudaBackend` (the lock covers pool bookkeeping only). | Hardware overlap profiling (`nsys`) unverified. |
-| 6 | Validation and benchmarks | Done (PR #13, `v0.6.0`, `dd6a8c9`) | Exhaustive dtype/special-value/strided tests, 320-case deterministic property test, stress tests, 500-iter C++ error-injection loop, Phase 6 CPU benchmarks (`docs/benchmarks/phase6.md`), Tesla T4 `memcheck` & workspace tests. | `racecheck`/`initcheck`/`synccheck`, GPU benchmarks, multi-GPU unverified. |
+| 6 | Validation and benchmarks | Done (PR #13, `v0.6.0`, `dd6a8c9`) | Exhaustive dtype/special-value/strided tests, 320-case deterministic property test, stress tests, 500-iter C++ error-injection loop, Phase 6 CPU benchmarks (`docs/benchmarks/phase6.md`), Tesla T4 `memcheck` & workspace tests. | `racecheck`/`initcheck`/`synccheck`, GPU benchmarks, general multi-GPU execution unverified. |
 | 7 | Python (PyO3 + maturin) | Done (PR #15/#16 `v0.7.0`, PR #18/#19 `v0.7.1`) | `crates/python` (`pyo3 0.29.3`), PEP 3118 buffer protocol, `Python::attach` & `py.detach`, `Mutex`-wrapped CUDA handles, ownership-transfer `PendingTransfer`, `__init__.pyi` + `py.typed`, 37/37 `pytest`, all CI green. | None. |
 | Final 1 | GPU test fix & `verify_gpu.sh` | Done (PR #20, `e297692`) | Fixed `np.asarray(pin)` 0-d `object` fallback assertion in `test_pinned_and_async_transfer_safety`; added `scripts/verify_gpu.sh`; full Tesla T4 CUDA 13.0 PASS (`2026-12-23T19:56:11Z`). | None. |
 | Final 2 | PR safety & governance | Done (PR #21 `3c8cf97`, PR #22 `14b6e75`) | Dependabot `pip` + security alerts/fixes, `deny.toml` + `cargo-deny`, `dependency-review` (`v5`), `.coderabbit.yaml`, `CONTRIBUTING.md`, `main` branch protection (8 required checks, PR required, 0 approvals, no force-push/delete). | Owner installs CodeRabbit GitHub App. |
 | Final 3 | README cleanup & badges | Done (PR #25, `a6645fd`) | Cleaned `README.md`, added true-fact shields.io badges, added GPU Verification section, synced `docs/performance.md`, verified all badges/links/anchors. | None. |
 | Final 4 | GitHub Pages static site | Done (PR #26, `cf4428a`) | Static mobile-friendly `site/index.html` + `.github/workflows/pages.yml`; deployed and verified HTTP 200 at `https://hasheramin5-cyber.github.io/CuRust/`. | None. |
 | Final 5 | Repository metadata | Done | Set description, Pages homepage URL, and topics (`rust`, `cuda`, `gpu-computing`, `python`, `pyo3`, `hpc`, `tensor`, `ffi`) via `gh repo edit`. | None. |
-| Final 6 | Packaging & final `v0.8.0` | Done (PR #27, `fb274d7`; released `v0.8.0` Final/Latest) | Fixed `pyproject.toml` (`sdist-generator = "git"`) so native C++/CUDA sources and `CMakeLists.txt` ship in sdist; bumped version to `0.8.0`; clean-dir sdist install + 37/37 `pytest` + CTest; published `v0.8.0` Final/Latest (`isPrerelease: false`). | None (feature freeze). |
+| Final 6 | Packaging & final `v0.8.0` | Done (PR #27, `fb274d7`; released `v0.8.0` Final/Latest) | Fixed `pyproject.toml` (`sdist-generator = "git"`) so native C++/CUDA sources and `CMakeLists.txt` ship in sdist; bumped version to `0.8.0`; clean-dir sdist install + 37/37 `pytest` + CTest; published `v0.8.0` Final/Latest (`isPrerelease: false`). | Superseded by `0.8.1` publishing track below. |
+| Publish 1 | Self-contained `0.8.1` packaging & Kaggle 2× T4 gate | Done (PR #32, `b53595a`) | Moved `native/` into `crates/cuda-backend/native/` and Rust tests/benches/examples into `crates/sdk/`; hard `CURUST_REQUIRE_CUDA` failure; `sdist-generator = "cargo"` + explicit includes; absolute README links; 8/8 CI green (incl. packaged `.crate` & `sdist` CUDA compile-only); Kaggle 2× Tesla T4 PASS (`cross_device_buffer_mismatch_is_rejected` passed on 2 GPUs; `sdist` CUDA install via `virtualenv`, 37/37 `pytest`, `python_hybrid_ops.py` on `cuda`). | General multi-GPU execution remains unverified. |
+| Publish 2 | PyPI Trusted Publishing (`release.yml`) | In progress | Adding `.github/workflows/release.yml` (OIDC, `testpypi`/`pypi` environments requiring approval), CPU-only wheel notes, and `dry-run` artifact verification. | Configure Pending Publishers on TestPyPI/PyPI, run TestPyPI then PyPI. |
 
 ## Baseline Results Reference
 
