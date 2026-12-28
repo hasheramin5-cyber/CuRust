@@ -42,7 +42,7 @@ jobs:
           grep -q "crates/cuda-backend/native/cuda/kernels/vector_ops.cu" /tmp/sdist_files.txt
           grep -q "README.md" /tmp/sdist_files.txt
           ls -lh dist/
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: dist-sdist
           path: dist/*
@@ -61,7 +61,7 @@ jobs:
           args: --release --out dist -i python3.9 python3.10 python3.11 python3.12 python3.13 python3.14 python3.15
       - name: List built wheels
         run: ls -lh dist/
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: dist-wheels-linux-x86_64
           path: dist/*
@@ -92,7 +92,7 @@ jobs:
           python -m pip install --force-reinstall $whl
           python -c "import re, curust; m = re.search(r'^version\s*=\s*\"([^\"]+)\"', open('Cargo.toml').read(), re.M); assert m; assert curust.__version__ == m.group(1), (curust.__version__, m.group(1)); assert not curust.is_cuda_available()"
           python -m pytest crates/python/tests -q
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: dist-wheels-windows-${{ matrix.python-version }}
           path: dist/*
